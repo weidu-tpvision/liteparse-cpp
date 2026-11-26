@@ -1,0 +1,14 @@
+# Build artifacts
+build/
+build-*/
+
+# Fetched third-party headers, runtimes, and models
+third_party/
+models/
+
+# Python / editor
+*venv*
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
