@@ -31,6 +31,13 @@ public:
                       std::vector<float>& input,
                       const char* output_name) const;
 
+    void run_f32_pair(const std::array<int64_t, 4>& shape,
+                      std::vector<float>& input,
+                      const char* out0_name,
+                      const char* out1_name,
+                      TensorF32& out0,
+                      TensorF32& out1) const;
+
     void run_rec(const std::array<int64_t, 4>& shape,
                  std::vector<float>& input,
                  TensorI64& ids_out,

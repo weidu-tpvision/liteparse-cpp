@@ -5,8 +5,52 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# ── Model & Feature Options ───────────────────────────────────────────────
+option(OCRIA_ENABLE_ALL    "Enable all ocria-nano script recognizers and router" OFF)
+option(OCRIA_ENABLE_LATIN  "Enable Latin/Cyrillic/Greek recognizer (rec_latin.onnx)" ON)
+option(OCRIA_ENABLE_CJK    "Enable CJK recognizer (rec_cjk.onnx)" OFF)
+option(OCRIA_ENABLE_RTL    "Enable RTL Arabic/Hebrew recognizer (rec_rtl.onnx)" OFF)
+option(OCRIA_ENABLE_WORLD  "Enable World-scripts recognizer (rec_world.onnx)" OFF)
+option(OCRIA_ENABLE_ROUTER "Enable script router & 180-deg flip detector (router.onnx)" OFF)
+
 option(OCRIA_ENABLE_ARCH_FLAGS "Enable architecture-specific optimization flags" ON)
-option(OCRIA_BUILD_CLI "Build the ocria_cli executable" ON)
+option(OCRIA_BUILD_CLI         "Build the ocria_cli executable" ON)
+
+if(OCRIA_ENABLE_ALL)
+    set(OCRIA_ENABLE_LATIN  ON)
+    set(OCRIA_ENABLE_CJK    ON)
+    set(OCRIA_ENABLE_RTL    ON)
+    set(OCRIA_ENABLE_WORLD  ON)
+    set(OCRIA_ENABLE_ROUTER ON)
+endif()
+
+set(_NUM_SCRIPTS 0)
+set(_ENABLED_SCRIPTS "")
+if(OCRIA_ENABLE_LATIN)
+    math(EXPR _NUM_SCRIPTS "${_NUM_SCRIPTS} + 1")
+    list(APPEND _ENABLED_SCRIPTS "latin")
+endif()
+if(OCRIA_ENABLE_CJK)
+    math(EXPR _NUM_SCRIPTS "${_NUM_SCRIPTS} + 1")
+    list(APPEND _ENABLED_SCRIPTS "cjk")
+endif()
+if(OCRIA_ENABLE_RTL)
+    math(EXPR _NUM_SCRIPTS "${_NUM_SCRIPTS} + 1")
+    list(APPEND _ENABLED_SCRIPTS "rtl")
+endif()
+if(OCRIA_ENABLE_WORLD)
+    math(EXPR _NUM_SCRIPTS "${_NUM_SCRIPTS} + 1")
+    list(APPEND _ENABLED_SCRIPTS "world")
+endif()
+
+if(_NUM_SCRIPTS EQUAL 0)
+    message(FATAL_ERROR "At least one OCRIA_ENABLE_{LATIN,CJK,RTL,WORLD} option must be ON.")
+endif()
+
+# Automatically enable router.onnx whenever 2+ script groups are compiled in
+if(_NUM_SCRIPTS GREATER 1)
+    set(OCRIA_ENABLE_ROUTER ON)
+endif()
 
 find_package(Threads REQUIRED)
 
@@ -27,7 +71,7 @@ else()
     set(OCRIA_ARCH_FLAGS -O3)
 endif()
 
-message(STATUS "liteparse_cpp target processor: ${CMAKE_SYSTEM_PROCESSOR} (flags: ${OCRIA_ARCH_FLAGS})")
+message(STATUS "liteparse_cpp target: ${CMAKE_SYSTEM_PROCESSOR} | scripts: ${_ENABLED_SCRIPTS} | router: ${OCRIA_ENABLE_ROUTER}")
 
 # Paths to ONNX Runtime headers and shared library
 set(ORT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime"
@@ -66,13 +110,34 @@ endif()
 
 get_filename_component(ORT_LIB_DIR "${ORT_LIB_PATH}" DIRECTORY)
 
-add_library(ocria_latin STATIC
+set(OCRIA_SOURCES
     src/img_ops.cpp
     src/ort_session.cpp
     src/detector.cpp
     src/recognizer.cpp
     src/ocria_latin.cpp
 )
+if(OCRIA_ENABLE_ROUTER)
+    list(APPEND OCRIA_SOURCES src/router.cpp)
+endif()
+
+add_library(ocria_latin STATIC ${OCRIA_SOURCES})
+
+if(OCRIA_ENABLE_LATIN)
+    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_LATIN=1)
+endif()
+if(OCRIA_ENABLE_CJK)
+    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_CJK=1)
+endif()
+if(OCRIA_ENABLE_RTL)
+    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_RTL=1)
+endif()
+if(OCRIA_ENABLE_WORLD)
+    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_WORLD=1)
+endif()
+if(OCRIA_ENABLE_ROUTER)
+    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_ROUTER=1)
+endif()
 
 target_include_directories(ocria_latin
     PUBLIC

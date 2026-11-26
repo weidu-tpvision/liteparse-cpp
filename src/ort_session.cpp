@@ -16,7 +16,7 @@ Ort::Env& shared_env() {
         if (std::getenv("ORT_DISABLE_TELEMETRY") == nullptr) {
             setenv("ORT_DISABLE_TELEMETRY", "1", 0);
         }
-        Ort::Env e(ORT_LOGGING_LEVEL_WARNING, "ocria_latin_cpp");
+        Ort::Env e(ORT_LOGGING_LEVEL_WARNING, "liteparse_cpp");
         e.DisableTelemetryEvents();
         return e;
     }();
@@ -66,6 +66,31 @@ TensorF32 OrtModelSession::run_f32(const std::array<int64_t, 4>& shape,
     const float* ptr = outputs[0].GetTensorData<float>();
     out.data.assign(ptr, ptr + count);
     return out;
+}
+
+void OrtModelSession::run_f32_pair(const std::array<int64_t, 4>& shape,
+                                   std::vector<float>& input,
+                                   const char* out0_name,
+                                   const char* out1_name,
+                                   TensorF32& out0,
+                                   TensorF32& out1) const {
+    const char* in_names[] = {"x"};
+    const char* out_names[] = {out0_name, out1_name};
+    Ort::Value in_tensor = Ort::Value::CreateTensor<float>(
+        impl_->mem_info, input.data(), input.size(), shape.data(), shape.size());
+
+    auto outputs = impl_->session.Run(
+        Ort::RunOptions{nullptr}, in_names, &in_tensor, 1, out_names, 2);
+
+    auto info0 = outputs[0].GetTensorTypeAndShapeInfo();
+    out0.shape = info0.GetShape();
+    const float* ptr0 = outputs[0].GetTensorData<float>();
+    out0.data.assign(ptr0, ptr0 + info0.GetElementCount());
+
+    auto info1 = outputs[1].GetTensorTypeAndShapeInfo();
+    out1.shape = info1.GetShape();
+    const float* ptr1 = outputs[1].GetTensorData<float>();
+    out1.data.assign(ptr1, ptr1 + info1.GetElementCount());
 }
 
 void OrtModelSession::run_rec(const std::array<int64_t, 4>& shape,

@@ -36,6 +36,80 @@ void append_utf8(std::string& out, uint32_t cp) {
     }
 }
 
+std::vector<uint32_t> decode_utf8(const std::string& s) {
+    std::vector<uint32_t> cps;
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        uint32_t cp = 0;
+        if (c < 0x80) {
+            cp = c; i += 1;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+            cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+            cp = ((c & 0x0F) << 12) |
+                 ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(s[i + 2]) & 0x3F);
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+            cp = ((c & 0x07) << 18) |
+                 ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
+                 ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(s[i + 3]) & 0x3F);
+            i += 4;
+        } else {
+            cp = c; i += 1;
+        }
+        cps.push_back(cp);
+    }
+    return cps;
+}
+
+bool is_rtl_cp(uint32_t cp) {
+    return (cp >= 0x0590 && cp <= 0x08FF) || (cp >= 0xFB1D && cp <= 0xFEFF);
+}
+
+bool is_ltr_or_digit_cp(uint32_t cp) {
+    return (cp >= '0' && cp <= '9') ||
+           (cp >= 'A' && cp <= 'Z') ||
+           (cp >= 'a' && cp <= 'z') ||
+           (cp >= 0x00C0 && cp <= 0x024F);
+}
+
+/// Lightweight dependency-free visual -> logical RTL reordering for rec_rtl lines.
+/// Reverses the overall codepoint sequence (RTL base direction) while preserving
+/// left-to-right order of embedded Latin/ASCII digit runs.
+std::string visual_to_logical_rtl(const std::string& s) {
+    auto cps = decode_utf8(s);
+    bool any_rtl = std::any_of(cps.begin(), cps.end(), is_rtl_cp);
+    if (!any_rtl) return s;
+
+    std::reverse(cps.begin(), cps.end());
+    // Re-reverse embedded LTR/number runs so numbers and Latin words stay upright.
+    size_t i = 0;
+    while (i < cps.size()) {
+        if (is_ltr_or_digit_cp(cps[i])) {
+            size_t j = i + 1;
+            while (j < cps.size() &&
+                   (is_ltr_or_digit_cp(cps[j]) || cps[j] == '.' || cps[j] == ',' || cps[j] == '-')) {
+                ++j;
+            }
+            while (j > i && !is_ltr_or_digit_cp(cps[j - 1])) --j;
+            std::reverse(cps.begin() + static_cast<ptrdiff_t>(i),
+                         cps.begin() + static_cast<ptrdiff_t>(j));
+            i = j;
+        } else {
+            ++i;
+        }
+    }
+
+    std::string out;
+    out.reserve(s.size());
+    for (uint32_t cp : cps) append_utf8(out, cp);
+    return out;
+}
+
 uint32_t parse_hex4(const std::string& s, size_t pos) {
     if (pos + 4 > s.size()) throw std::runtime_error("truncated \\uXXXX escape in charset");
     uint32_t v = 0;
@@ -50,7 +124,7 @@ uint32_t parse_hex4(const std::string& s, size_t pos) {
     return v;
 }
 
-/// Minimal RFC-8259 JSON string-array parser for `rec_latin.charset.json`.
+/// Minimal RFC-8259 JSON string-array parser for `rec_*.charset.json`.
 std::vector<std::string> load_charset_json(const std::string& path) {
     std::ifstream ifs(path);
     if (!ifs) throw std::runtime_error("cannot open charset: " + path);
@@ -116,12 +190,14 @@ Img prep_line(const Img& crop) {
 
 } // namespace
 
-LatinRecognizer::LatinRecognizer(const std::string& model_path,
-                                 const std::string& charset_path,
-                                 int threads,
-                                 size_t max_run_pixels)
+Recognizer::Recognizer(const std::string& model_path,
+                       const std::string& charset_path,
+                       int threads,
+                       bool visual_rtl,
+                       size_t max_run_pixels)
     : session_(model_path, threads),
       chars_(load_charset_json(charset_path)),
+      visual_rtl_(visual_rtl),
       max_run_pixels_(max_run_pixels) {
     // Probe timestep stride via one [1, 1, 32, 64] run (matches rec.rs:50-58).
     std::vector<float> probe(REC_H * 64, 1.0f);
@@ -132,11 +208,19 @@ LatinRecognizer::LatinRecognizer(const std::string& model_path,
     stride_ = 64 / std::max<size_t>(1, steps);
 }
 
-std::vector<std::pair<std::string, float>> LatinRecognizer::read(const std::vector<Img>& crops) const {
-    if (crops.empty()) return {};
+std::vector<std::pair<std::string, float>> Recognizer::read(const std::vector<Img>& crops) const {
+    std::vector<size_t> all(crops.size());
+    std::iota(all.begin(), all.end(), 0);
+    return read_subset(crops, all);
+}
+
+std::vector<std::pair<std::string, float>> Recognizer::read_subset(
+    const std::vector<Img>& all_crops,
+    const std::vector<size_t>& indices) const {
+    if (indices.empty()) return {};
     std::vector<Img> lines;
-    lines.reserve(crops.size());
-    for (const auto& c : crops) lines.push_back(prep_line(c));
+    lines.reserve(indices.size());
+    for (size_t idx : indices) lines.push_back(prep_line(all_crops[idx]));
 
     std::vector<size_t> order(lines.size());
     std::iota(order.begin(), order.end(), 0);
@@ -161,11 +245,11 @@ std::vector<std::pair<std::string, float>> LatinRecognizer::read(const std::vect
     return out;
 }
 
-void LatinRecognizer::read_run(const std::vector<Img>& lines,
-                               const size_t* idx,
-                               size_t n_idx,
-                               size_t w_pad,
-                               std::vector<std::pair<std::string, float>>& out) const {
+void Recognizer::read_run(const std::vector<Img>& lines,
+                          const size_t* idx,
+                          size_t n_idx,
+                          size_t w_pad,
+                          std::vector<std::pair<std::string, float>>& out) const {
     std::vector<float> x(n_idx * REC_H * w_pad, 1.0f);
     for (size_t j = 0; j < n_idx; ++j) {
         const Img& l = lines[idx[j]];
@@ -201,6 +285,9 @@ void LatinRecognizer::read_run(const std::vector<Img>& lines,
                 ++conf_cnt;
             }
             prev = c;
+        }
+        if (visual_rtl_) {
+            text = visual_to_logical_rtl(text);
         }
         float mean_conf = conf_cnt > 0 ? static_cast<float>(conf_sum / static_cast<double>(conf_cnt)) : 0.0f;
         out[orig_i] = {std::move(text), mean_conf};

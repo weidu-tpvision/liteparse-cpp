@@ -11,15 +11,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch ORT 1.31.1 headers + runtime and models
+      - name: Fetch ORT 1.31.1 headers + runtime and all ocria-nano models
         run: |
           python3 scripts/fetch_headers.py --with-runtime
-          python3 scripts/fetch_models.py
-      - name: Configure, build, and run smoke test
+          python3 scripts/fetch_models.py --all
+      - name: Build & test minimal Latin-only config
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j
           ctest --test-dir build --output-on-failure
+      - name: Build & test full multilingual config (all 4 scripts + router)
+        run: |
+          cmake -S . -B build-all -DCMAKE_BUILD_TYPE=Release -DOCRIA_ENABLE_ALL=ON
+          cmake --build build-all -j
+          ctest --test-dir build-all --output-on-failure
 
   cross-compile-check:
     runs-on: ubuntu-latest
@@ -29,11 +34,9 @@ jobs:
           - arch: arm64
             pkg: g++-aarch64-linux-gnu
             toolchain: cmake/toolchain-linux-arm64.cmake
-            rid: linux-arm64
           - arch: arm32
             pkg: g++-arm-linux-gnueabihf
             toolchain: cmake/toolchain-linux-arm32.cmake
-            rid: ""
     steps:
       - uses: actions/checkout@v4
       - name: Install cross-compiler
@@ -42,13 +45,13 @@ jobs:
           sudo apt-get install -y ${{ matrix.pkg }}
       - name: Fetch headers
         run: python3 scripts/fetch_headers.py
-      - name: Compile static library (syntax & ABI check)
+      - name: Compile static library (all scripts + router)
         run: |
-          # Build libocria_latin.a without needing a target libonnxruntime.so for link check
           mkdir -p /tmp/fake_ort
           touch /tmp/fake_ort/libonnxruntime.so
           cmake -S . -B build-${{ matrix.arch }} \
             -DCMAKE_TOOLCHAIN_FILE=${{ matrix.toolchain }} \
             -DORT_LIB_PATH=/tmp/fake_ort/libonnxruntime.so \
+            -DOCRIA_ENABLE_ALL=ON \
             -DOCRIA_BUILD_CLI=OFF
           cmake --build build-${{ matrix.arch }} --target ocria_latin -j

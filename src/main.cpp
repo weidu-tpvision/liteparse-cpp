@@ -1,4 +1,4 @@
-#include "ocria_latin.hpp"
+#include "ocria.hpp"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -11,6 +11,25 @@
 #include <vector>
 
 namespace {
+
+const char* script_name(ocria::ScriptGroup g) {
+    switch (g) {
+        case ocria::ScriptGroup::Latin: return "latin";
+        case ocria::ScriptGroup::Cjk:   return "cjk";
+        case ocria::ScriptGroup::Rtl:   return "rtl";
+        case ocria::ScriptGroup::World: return "world";
+    }
+    return "unknown";
+}
+
+int parse_script_arg(const std::string& s) {
+    if (s == "auto") return -1;
+    if (s == "latin") return 0;
+    if (s == "cjk") return 1;
+    if (s == "rtl") return 2;
+    if (s == "world") return 3;
+    return -2;
+}
 
 std::string json_escape(const std::string& s) {
     std::string out;
@@ -37,10 +56,12 @@ std::string json_escape(const std::string& s) {
 
 void print_usage(const char* prog) {
     std::cerr << "Usage: " << prog << " <model_dir> <image_path> [options]\n"
-              << "  --long-side <N>   Detector max long side (default 1600)\n"
-              << "  --threads <N>     ORT intra-op threads (default 0 = auto)\n"
-              << "  --repeat <N>      Run N times and report warm timings (default 1)\n"
-              << "  --json            Emit JSON output\n";
+              << "  --long-side <N>        Detector max long side (default 1600)\n"
+              << "  --threads <N>          ORT intra-op threads (default 0 = auto)\n"
+              << "  --script <name>        auto|latin|cjk|rtl|world (default auto)\n"
+              << "  --no-router            Disable router.onnx even if compiled in\n"
+              << "  --repeat <N>           Run N times and report warm timings (default 1)\n"
+              << "  --json                 Emit JSON output\n";
 }
 
 } // namespace
@@ -62,6 +83,15 @@ int main(int argc, char** argv) {
             cfg.det_long_side = std::atoi(argv[++i]);
         } else if (arg == "--threads" && i + 1 < argc) {
             cfg.threads = std::atoi(argv[++i]);
+        } else if (arg == "--script" && i + 1 < argc) {
+            int s = parse_script_arg(argv[++i]);
+            if (s < -1) {
+                std::cerr << "Invalid --script value\n";
+                return 1;
+            }
+            cfg.force_script = s;
+        } else if (arg == "--no-router") {
+            cfg.enable_router = false;
         } else if (arg == "--repeat" && i + 1 < argc) {
             repeat = std::max(1, std::atoi(argv[++i]));
         } else if (arg == "--json") {
@@ -80,7 +110,7 @@ int main(int argc, char** argv) {
     }
 
     try {
-        ocria::OcriaLatinEngine engine(model_dir, cfg);
+        ocria::OcriaEngine engine(model_dir, cfg);
         std::vector<ocria::OcrLine> lines;
         ocria::OcrTimings timings;
         for (int r = 0; r < repeat; ++r) {
@@ -88,17 +118,26 @@ int main(int argc, char** argv) {
         }
         stbi_image_free(pixels);
 
+        auto loaded = engine.loaded_scripts();
         if (as_json) {
             std::cout << "{\n  \"image\": \"" << json_escape(image_path) << "\",\n"
                       << "  \"width\": " << w << ", \"height\": " << h << ",\n"
+                      << "  \"router\": " << (engine.has_router() ? "true" : "false") << ",\n"
+                      << "  \"loaded_scripts\": [";
+            for (size_t i = 0; i < loaded.size(); ++i) {
+                std::cout << "\"" << loaded[i] << "\"" << (i + 1 < loaded.size() ? ", " : "");
+            }
+            std::cout << "],\n"
                       << "  \"timings_ms\": {\"det\": " << timings.det_ms
                       << ", \"crop\": " << timings.crop_ms
+                      << ", \"route\": " << timings.route_ms
                       << ", \"rec\": " << timings.rec_ms
                       << ", \"total\": " << timings.total_ms << "},\n"
                       << "  \"lines\": [\n";
             for (size_t i = 0; i < lines.size(); ++i) {
                 const auto& l = lines[i];
                 std::cout << "    {\"text\": \"" << json_escape(l.text) << "\", "
+                          << "\"script\": \"" << script_name(l.script) << "\", "
                           << "\"confidence\": " << l.confidence << ", "
                           << "\"bbox\": [" << l.bbox[0] << ", " << l.bbox[1] << ", "
                           << l.bbox[2] << ", " << l.bbox[3] << "]}"
@@ -107,12 +146,13 @@ int main(int argc, char** argv) {
             std::cout << "  ]\n}\n";
         } else {
             std::fprintf(stderr,
-                         "[ocria_cli] %dx%d | lines=%zu | det=%.1fms crop=%.1fms rec=%.1fms total=%.1fms\n",
-                         w, h, lines.size(),
-                         timings.det_ms, timings.crop_ms, timings.rec_ms, timings.total_ms);
+                         "[ocria_cli] %dx%d | lines=%zu | router=%s | det=%.1fms crop=%.1fms route=%.1fms rec=%.1fms total=%.1fms\n",
+                         w, h, lines.size(), engine.has_router() ? "on" : "off",
+                         timings.det_ms, timings.crop_ms, timings.route_ms, timings.rec_ms, timings.total_ms);
             for (const auto& l : lines) {
-                std::printf("[%.2f] (%4.0f,%4.0f,%4.0f,%4.0f) %s\n",
-                            l.confidence, l.bbox[0], l.bbox[1], l.bbox[2], l.bbox[3],
+                std::printf("[%s %.2f] (%4.0f,%4.0f,%4.0f,%4.0f) %s\n",
+                            script_name(l.script), l.confidence,
+                            l.bbox[0], l.bbox[1], l.bbox[2], l.bbox[3],
                             l.text.c_str());
             }
         }
