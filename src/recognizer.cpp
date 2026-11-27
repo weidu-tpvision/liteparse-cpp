@@ -67,33 +67,71 @@ std::vector<uint32_t> decode_utf8(const std::string& s) {
 }
 
 bool is_rtl_cp(uint32_t cp) {
+    // Exclude Arabic-Indic digits (0x0660..0x0669, 0x06F0..0x06F9) which are written LTR.
+    if ((cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9)) return false;
     return (cp >= 0x0590 && cp <= 0x08FF) || (cp >= 0xFB1D && cp <= 0xFEFF);
 }
 
-bool is_ltr_or_digit_cp(uint32_t cp) {
-    return (cp >= '0' && cp <= '9') ||
-           (cp >= 'A' && cp <= 'Z') ||
+bool is_ltr_alpha_cp(uint32_t cp) {
+    return (cp >= 'A' && cp <= 'Z') ||
            (cp >= 'a' && cp <= 'z') ||
            (cp >= 0x00C0 && cp <= 0x024F);
 }
 
+bool is_digit_cp(uint32_t cp) {
+    return (cp >= '0' && cp <= '9') ||
+           (cp >= 0x0660 && cp <= 0x0669) ||
+           (cp >= 0x06F0 && cp <= 0x06F9);
+}
+
+bool is_ltr_or_digit_cp(uint32_t cp) {
+    return is_ltr_alpha_cp(cp) || is_digit_cp(cp);
+}
+
+uint32_t mirror_bracket(uint32_t cp) {
+    switch (cp) {
+        case '(': return ')';
+        case ')': return '(';
+        case '[': return ']';
+        case ']': return '[';
+        case '{': return '}';
+        case '}': return '{';
+        case '<': return '>';
+        case '>': return '<';
+        default:  return cp;
+    }
+}
+
 /// Lightweight dependency-free visual -> logical RTL reordering for rec_rtl lines.
-/// Reverses the overall codepoint sequence (RTL base direction) while preserving
-/// left-to-right order of embedded Latin/ASCII digit runs.
+/// Reverses the overall codepoint sequence (RTL base direction), mirrors paired
+/// brackets, and restores left-to-right order for embedded Latin/number runs.
 std::string visual_to_logical_rtl(const std::string& s) {
     auto cps = decode_utf8(s);
     bool any_rtl = std::any_of(cps.begin(), cps.end(), is_rtl_cp);
     if (!any_rtl) return s;
 
     std::reverse(cps.begin(), cps.end());
-    // Re-reverse embedded LTR/number runs so numbers and Latin words stay upright.
+    for (uint32_t& cp : cps) cp = mirror_bracket(cp);
+
+    // Re-reverse embedded LTR/number runs so numbers and Latin phrases stay upright.
     size_t i = 0;
     while (i < cps.size()) {
         if (is_ltr_or_digit_cp(cps[i])) {
+            bool has_alpha = is_ltr_alpha_cp(cps[i]);
             size_t j = i + 1;
-            while (j < cps.size() &&
-                   (is_ltr_or_digit_cp(cps[j]) || cps[j] == '.' || cps[j] == ',' || cps[j] == '-')) {
-                ++j;
+            while (j < cps.size()) {
+                uint32_t c = cps[j];
+                if (is_ltr_or_digit_cp(c)) {
+                    if (is_ltr_alpha_cp(c)) has_alpha = true;
+                    ++j;
+                } else if (c == '.' || c == ',' || c == '-' || c == '/' || c == ':') {
+                    ++j;
+                } else if (c == ' ' && has_alpha && j + 1 < cps.size() && is_ltr_alpha_cp(cps[j + 1])) {
+                    // Bridge spaces between consecutive Latin words (e.g. "Hello World").
+                    ++j;
+                } else {
+                    break;
+                }
             }
             while (j > i && !is_ltr_or_digit_cp(cps[j - 1])) --j;
             std::reverse(cps.begin() + static_cast<ptrdiff_t>(i),
@@ -267,7 +305,13 @@ void Recognizer::read_run(const std::vector<Img>& lines,
     session_.run_rec({static_cast<int64_t>(n_idx), 1, static_cast<int64_t>(REC_H),
                       static_cast<int64_t>(w_pad)},
                      x, ids, conf);
+    if (ids.shape.size() < 2 || conf.shape.size() < 2 || ids.shape[1] <= 0) {
+        throw std::runtime_error("unexpected recognizer output tensor shape");
+    }
     size_t t_all = static_cast<size_t>(ids.shape[1]);
+    if (ids.data.size() < n_idx * t_all || conf.data.size() < n_idx * t_all) {
+        throw std::runtime_error("recognizer output tensor smaller than expected");
+    }
 
     for (size_t j = 0; j < n_idx; ++j) {
         size_t orig_i = idx[j];
@@ -278,7 +322,7 @@ void Recognizer::read_run(const std::vector<Img>& lines,
         int64_t prev = 0;
         for (size_t k = 0; k < t; ++k) {
             int64_t c = ids.data[j * t_all + k];
-            if (c != 0 && c != prev) {
+            if (c > 0 && c != prev) {
                 size_t ci = static_cast<size_t>(c - 1);
                 if (ci < chars_.size()) text += chars_[ci];
                 conf_sum += static_cast<double>(conf.data[j * t_all + k]);

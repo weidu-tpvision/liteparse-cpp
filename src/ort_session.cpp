@@ -2,7 +2,6 @@
 
 #include <onnxruntime_cxx_api.h>
 
-#include <cstdlib>
 #include <stdexcept>
 #include <thread>
 
@@ -12,10 +11,6 @@ namespace {
 
 Ort::Env& shared_env() {
     static Ort::Env env = []() {
-        // Prevent 1DS telemetry background thread teardown race on Linux ORT builds.
-        if (std::getenv("ORT_DISABLE_TELEMETRY") == nullptr) {
-            setenv("ORT_DISABLE_TELEMETRY", "1", 0);
-        }
         Ort::Env e(ORT_LOGGING_LEVEL_WARNING, "liteparse_cpp");
         e.DisableTelemetryEvents();
         return e;

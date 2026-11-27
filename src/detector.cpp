@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 
 namespace ocria {
 
@@ -209,8 +210,14 @@ std::vector<Quad> Detector::detect(const Img& img) const {
 
     TensorF32 prob = session_.run_f32(
         {1, 3, static_cast<int64_t>(h), static_cast<int64_t>(w)}, x, "prob");
+    if (prob.shape.size() < 4 || prob.shape[2] <= 0 || prob.shape[3] <= 0) {
+        throw std::runtime_error("unexpected detector output tensor shape");
+    }
     size_t ph = static_cast<size_t>(prob.shape[2]);
     size_t pw = static_cast<size_t>(prob.shape[3]);
+    if (prob.data.size() < ph * pw) {
+        throw std::runtime_error("detector output tensor smaller than expected");
+    }
     float stride = static_cast<float>(h / ph);
 
     std::vector<uint8_t> mask(prob.data.size());
@@ -265,7 +272,7 @@ std::vector<Quad> Detector::detect(const Img& img) const {
         boxes.push_back(order_quad(quad));
     }
 
-    if (merge_gap_ > 0.0f) {
+    if (merge_gap_ > 0.0f && boxes.size() >= 2) {
         boxes = merge_collinear(boxes, merge_gap_);
     }
 

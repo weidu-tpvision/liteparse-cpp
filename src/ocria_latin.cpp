@@ -50,7 +50,14 @@ bool read_visual_rtl(const std::string& model_dir, const char* group) {
     if (!ifs) return false;
     std::ostringstream ss;
     ss << ifs.rdbuf();
-    return ss.str().find("true") != std::string::npos;
+    std::string s = ss.str();
+    auto pos = s.find("\"visual_rtl\"");
+    if (pos == std::string::npos) return false;
+    pos = s.find(':', pos + 12);
+    if (pos == std::string::npos) return false;
+    ++pos;
+    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) ++pos;
+    return s.compare(pos, 4, "true") == 0;
 }
 
 std::string trim_ws(const std::string& s) {
@@ -60,15 +67,56 @@ std::string trim_ws(const std::string& s) {
     return s.substr(a, b - a);
 }
 
+bool is_unicode_punct_or_symbol(uint32_t cp) {
+    return (cp >= 0x00A0 && cp <= 0x00BF) || // Latin-1 punctuation & symbols
+           (cp >= 0x2000 && cp <= 0x206F) || // General Punctuation
+           (cp >= 0x2190 && cp <= 0x27BF) || // Arrows, math, box drawing, dingbats
+           (cp >= 0x2E00 && cp <= 0x2E7F) || // Supplemental Punctuation
+           (cp >= 0x3000 && cp <= 0x303F) || // CJK Symbols and Punctuation
+           (cp >= 0xFE30 && cp <= 0xFE6F) || // CJK Compatibility / Small Form Variants
+           (cp >= 0xFF01 && cp <= 0xFF0F) || // Fullwidth ASCII punctuation
+           (cp >= 0xFF1A && cp <= 0xFF20) ||
+           (cp >= 0xFF3B && cp <= 0xFF40) ||
+           (cp >= 0xFF5B && cp <= 0xFF65);
+}
+
 bool is_junk(const std::string& text, float conf) {
     std::string t = trim_ws(text);
     if (t.empty()) return true;
+    size_t n_chars = 0;
     size_t alnum = 0;
-    for (unsigned char c : t) {
-        if (std::isalnum(c) || c >= 0x80) ++alnum;
+    size_t i = 0;
+    while (i < t.size()) {
+        unsigned char c = static_cast<unsigned char>(t[i]);
+        uint32_t cp = c;
+        if (c < 0x80) {
+            i += 1;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < t.size()) {
+            cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(t[i + 1]) & 0x3F);
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < t.size()) {
+            cp = ((c & 0x0F) << 12) |
+                 ((static_cast<unsigned char>(t[i + 1]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(t[i + 2]) & 0x3F);
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < t.size()) {
+            cp = ((c & 0x07) << 18) |
+                 ((static_cast<unsigned char>(t[i + 1]) & 0x3F) << 12) |
+                 ((static_cast<unsigned char>(t[i + 2]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(t[i + 3]) & 0x3F);
+            i += 4;
+        } else {
+            i += 1;
+        }
+        ++n_chars;
+        if (cp < 0x80) {
+            if (std::isalnum(static_cast<unsigned char>(cp))) ++alnum;
+        } else if (!is_unicode_punct_or_symbol(cp)) {
+            ++alnum;
+        }
     }
     if (alnum == 0) return true;
-    if (t.size() <= 2 && conf < 0.6f) return true;
+    if (n_chars <= 2 && conf < 0.6f) return true;
     return false;
 }
 
@@ -280,6 +328,16 @@ std::vector<OcrLine> OcriaEngine::run(const uint8_t* data, int width, int height
         line.bbox[2] = std::trunc(x2);
         line.bbox[3] = std::trunc(y2);
         out.push_back(std::move(line));
+    }
+
+    if (flip && out.size() > 1) {
+        // Restore top-to-bottom, left-to-right reading order for 180-deg rotated pages.
+        std::stable_sort(out.begin(), out.end(), [](const OcrLine& a, const OcrLine& b) {
+            double ya = std::nearbyint(static_cast<double>(a.bbox[3]) / 8.0);
+            double yb = std::nearbyint(static_cast<double>(b.bbox[3]) / 8.0);
+            if (ya != yb) return ya > yb;
+            return a.bbox[2] > b.bbox[2];
+        });
     }
 
     auto t5 = Clock::now();
