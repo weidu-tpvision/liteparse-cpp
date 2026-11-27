@@ -80,11 +80,13 @@ cmake -S . -B build-arm32 \
 cmake --build build-arm32 -j
 ```
 
-*(Cross-compiled binaries use `$ORIGIN` RPATH, so placing `libonnxruntime.so.1` alongside `ocria_cli` works on target without setting `LD_LIBRARY_PATH`.)*
+*(Cross-compiled binaries use `$ORIGIN` RPATH, so placing `libonnxruntime.so.1` alongside `ocria_cli` works on target without setting `LD_LIBRARY_PATH`. If your target `libonnxruntime.so` is older than 1.31.1 — e.g. 1.24.0 — also pass `-DORT_INCLUDE_DIR=/path/to/matching/include` so `ORT_API_VERSION` matches the target runtime.)*
 
 ---
 
 ## C++ Library Usage
+
+Link against `ocria::ocria` (or `ocria_latin` for backwards compatibility), or install via `cmake --install build --prefix /usr/local` and use `find_package(ocria REQUIRED)`:
 
 ```cpp
 #include "ocria.hpp"
@@ -95,6 +97,7 @@ cfg.det_long_side = 1280; // 1600 default; 960 or 1280 for lower latency
 
 ocria::OcriaEngine engine("models/ocria-nano", cfg);
 ocria::OcrTimings timings;
+// Accepts 1-channel Gray, 3-channel RGB (zero-copy), or 4-channel RGBA buffers:
 auto lines = engine.run(rgb_pixels, width, height, 3, &timings);
 ```
 

@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Fetch header-only build dependencies for cpp/ into cpp/third_party/.
+"""Fetch header-only build dependencies into third_party/.
 
 - Official ONNX Runtime 1.31.1 C/C++ headers (extracted via HTTP Range requests
   from Microsoft's NuGet package — ~1 MB downloaded, not the full 160 MB archive).
-- stb_image.h (for the ocria_cli image loader).
+- Pinned stb_image.h v2.34 (SHA-256 verified, for the ocria_cli image loader).
+
+Note: When cross-compiling against an older target libonnxruntime.so (e.g. 1.24.0),
+pass -DORT_INCLUDE_DIR=/path/to/matching/include so ORT_API_VERSION matches the
+target runtime library.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import platform
@@ -20,10 +25,12 @@ NUGET_URL = (
     "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/"
     "1.31.1/microsoft.ml.onnxruntime.1.31.1.nupkg"
 )
-STB_URL = "https://raw.githubusercontent.com/nothings/stb/master/stb_image.h"
+STB_COMMIT = "1da9ade1e66195252114f5da497f244704a6c58d"
+STB_URL = f"https://raw.githubusercontent.com/nothings/stb/{STB_COMMIT}/stb_image.h"
+STB_SHA256 = "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020"
 
-CPP_DIR = Path(__file__).resolve().parent.parent
-THIRD_PARTY = CPP_DIR / "third_party"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+THIRD_PARTY = REPO_ROOT / "third_party"
 ORT_INC = THIRD_PARTY / "onnxruntime"
 ORT_LIB = ORT_INC / "lib"
 
@@ -106,9 +113,16 @@ def fetch_ort(with_runtime: bool = False) -> None:
 def fetch_stb_image() -> None:
     THIRD_PARTY.mkdir(parents=True, exist_ok=True)
     dst = THIRD_PARTY / "stb_image.h"
+    if dst.exists() and hashlib.sha256(dst.read_bytes()).hexdigest() == STB_SHA256:
+        print(f"Verified cached stb_image.h in {dst}")
+        return
     with urllib.request.urlopen(STB_URL) as r:
-        dst.write_bytes(r.read())
-    print(f"Downloaded stb_image.h into {dst}")
+        data = r.read()
+    got = hashlib.sha256(data).hexdigest()
+    if got != STB_SHA256:
+        raise RuntimeError(f"stb_image.h sha256 {got} != expected {STB_SHA256}")
+    dst.write_bytes(data)
+    print(f"Downloaded and verified stb_image.h ({len(data)} bytes) into {dst}")
 
 
 if __name__ == "__main__":
