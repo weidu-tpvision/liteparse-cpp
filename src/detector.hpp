@@ -18,10 +18,10 @@ public:
              float merge_gap);
 
     /// Detect text-line quads [TL, TR, BR, BL] in `img` pixels, sorted in reading-ish order.
-    std::vector<Quad> detect(const Img& img) const;
+    std::vector<Quad> detect(ImgView img) const;
 
     /// Perspective-crop a (possibly rotated) quad; rotates vertical boxes (h/w >= 1.5) 90 deg CCW.
-    static Img crop(const Img& img, const Quad& q);
+    static Img crop(ImgView img, const Quad& q);
 
 private:
     OrtModelSession session_;

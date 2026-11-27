@@ -288,6 +288,7 @@ void Recognizer::read_run(const std::vector<Img>& lines,
                           size_t n_idx,
                           size_t w_pad,
                           std::vector<std::pair<std::string, float>>& out) const {
+    constexpr float INV_127_5 = 1.0f / 127.5f;
     std::vector<float> x(n_idx * REC_H * w_pad, 1.0f);
     for (size_t j = 0; j < n_idx; ++j) {
         const Img& l = lines[idx[j]];
@@ -295,7 +296,7 @@ void Recognizer::read_run(const std::vector<Img>& lines,
             float* dst = x.data() + (j * REC_H + y) * w_pad;
             const uint8_t* src = l.data.data() + y * l.w;
             for (size_t xx = 0; xx < l.w; ++xx) {
-                dst[xx] = static_cast<float>(static_cast<double>(src[xx]) / 127.5 - 1.0);
+                dst[xx] = static_cast<float>(src[xx]) * INV_127_5 - 1.0f;
             }
         }
     }

@@ -189,7 +189,7 @@ Detector::Detector(const std::string& model_path,
       min_score_(min_score),
       merge_gap_(merge_gap) {}
 
-std::vector<Quad> Detector::detect(const Img& img) const {
+std::vector<Quad> Detector::detect(ImgView img) const {
     double big_h = static_cast<double>(img.h);
     double big_w = static_cast<double>(img.w);
     double s = std::min(1.0, static_cast<double>(long_side_) / std::max(big_h, big_w));
@@ -201,11 +201,15 @@ std::vector<Quad> Detector::detect(const Img& img) const {
     Img small = resize_area(img, w, h);
     std::vector<float> x(3 * h * w);
     const size_t hw = h * w;
-    for (size_t c = 0; c < 3; ++c) {
-        float* dst = x.data() + c * hw;
-        for (size_t i = 0; i < hw; ++i) {
-            dst[i] = static_cast<float>(small.data[i * 3 + c]) / 127.5f - 1.0f;
-        }
+    constexpr float INV_127_5 = 1.0f / 127.5f;
+    float* dst_r = x.data();
+    float* dst_g = x.data() + hw;
+    float* dst_b = x.data() + 2 * hw;
+    const uint8_t* src = small.data.data();
+    for (size_t i = 0; i < hw; ++i) {
+        dst_r[i] = static_cast<float>(src[i * 3 + 0]) * INV_127_5 - 1.0f;
+        dst_g[i] = static_cast<float>(src[i * 3 + 1]) * INV_127_5 - 1.0f;
+        dst_b[i] = static_cast<float>(src[i * 3 + 2]) * INV_127_5 - 1.0f;
     }
 
     TensorF32 prob = session_.run_f32(
@@ -285,7 +289,7 @@ std::vector<Quad> Detector::detect(const Img& img) const {
     return boxes;
 }
 
-Img Detector::crop(const Img& img, const Quad& q) {
+Img Detector::crop(ImgView img, const Quad& q) {
     size_t w = std::max<size_t>(2, static_cast<size_t>(std::max(dist2(q[0], q[1]), dist2(q[2], q[3]))));
     size_t h = std::max<size_t>(2, static_cast<size_t>(std::max(dist2(q[0], q[3]), dist2(q[1], q[2]))));
     Quad dst = {{

@@ -12,7 +12,7 @@ constexpr size_t ROUTER_H = 32;
 constexpr size_t ROUTER_W = 512;
 constexpr size_t ROUTER_BATCH = 64;
 
-std::vector<float> prep_router(const Img& crop) {
+void prep_router_into(const Img& crop, float* dst_base) {
     Img g = crop.to_gray();
     double raw_w = static_cast<double>(g.w) * static_cast<double>(ROUTER_H) /
                    static_cast<double>(std::max<size_t>(1, g.h));
@@ -21,15 +21,14 @@ std::vector<float> prep_router(const Img& crop) {
                                   : resize_linear(g, nw, ROUTER_H);
 
     // Tile short lines horizontally across ROUTER_W=512, then cut to it.
-    std::vector<float> x(ROUTER_H * ROUTER_W, 0.0f);
+    constexpr float INV_127_5 = 1.0f / 127.5f;
     for (size_t y = 0; y < ROUTER_H; ++y) {
         const uint8_t* row = scaled.data.data() + y * scaled.w;
-        float* dst = x.data() + y * ROUTER_W;
+        float* dst = dst_base + y * ROUTER_W;
         for (size_t xx = 0; xx < ROUTER_W; ++xx) {
-            dst[xx] = static_cast<float>(row[xx % scaled.w]) / 127.5f - 1.0f;
+            dst[xx] = static_cast<float>(row[xx % scaled.w]) * INV_127_5 - 1.0f;
         }
     }
-    return x;
 }
 
 void softmax_inplace(const float* src, float* dst, size_t n) {
@@ -74,11 +73,9 @@ RouteResult Router::route(const std::vector<Img>& crops) const {
 
     for (size_t start = 0; start < crops.size(); start += ROUTER_BATCH) {
         size_t n = std::min(ROUTER_BATCH, crops.size() - start);
-        std::vector<float> x;
-        x.reserve(n * ROUTER_H * ROUTER_W);
+        std::vector<float> x(n * ROUTER_H * ROUTER_W);
         for (size_t j = 0; j < n; ++j) {
-            auto tile = prep_router(crops[start + j]);
-            x.insert(x.end(), tile.begin(), tile.end());
+            prep_router_into(crops[start + j], x.data() + j * ROUTER_H * ROUTER_W);
         }
         TensorF32 g_out, f_out;
         session_.run_f32_pair(

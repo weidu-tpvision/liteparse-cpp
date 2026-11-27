@@ -67,13 +67,14 @@ std::vector<LinearTap> linear_taps(size_t src, size_t dst, bool area) {
     return out;
 }
 
-Img resize_linear_taps(const Img& img, size_t w, size_t h, bool area) {
+Img resize_linear_taps(ImgView img, size_t w, size_t h, bool area) {
     auto xt = linear_taps(img.w, w, area);
     auto yt = linear_taps(img.h, h, area);
     size_t ch = img.ch;
-    std::vector<std::vector<int32_t>> rows(img.h, std::vector<int32_t>(w * ch, 0));
+    size_t row_stride = w * ch;
+    std::vector<int32_t> rows(img.h * row_stride, 0);
     for (size_t y = 0; y < img.h; ++y) {
-        auto& r = rows[y];
+        int32_t* r = rows.data() + y * row_stride;
         for (size_t dx = 0; dx < w; ++dx) {
             const auto& t = xt[dx];
             for (size_t c = 0; c < ch; ++c) {
@@ -89,10 +90,10 @@ Img resize_linear_taps(const Img& img, size_t w, size_t h, bool area) {
     Img out(w, h, ch);
     for (size_t dy = 0; dy < h; ++dy) {
         const auto& t = yt[dy];
-        const auto& r0 = rows[t.sx];
-        const auto& r1 = rows[std::min(t.sx + 1, img.h - 1)];
-        uint8_t* o = out.data.data() + dy * w * ch;
-        for (size_t i = 0; i < w * ch; ++i) {
+        const int32_t* r0 = rows.data() + t.sx * row_stride;
+        const int32_t* r1 = rows.data() + std::min(t.sx + 1, img.h - 1) * row_stride;
+        uint8_t* o = out.data.data() + dy * row_stride;
+        for (size_t i = 0; i < row_stride; ++i) {
             int64_t v = (static_cast<int64_t>(r0[i]) * t.a0 +
                          static_cast<int64_t>(r1[i]) * t.a1 + (1 << 21)) >> 22;
             o[i] = static_cast<uint8_t>(std::clamp<int64_t>(v, 0, 255));
@@ -252,13 +253,21 @@ Img Img::rot90(uint32_t k) const {
     }
 }
 
-Img resize_linear(const Img& img, size_t w, size_t h) {
-    if (w == img.w && h == img.h) return img;
+Img resize_linear(ImgView img, size_t w, size_t h) {
+    if (w == img.w && h == img.h) {
+        Img copy(w, h, img.ch);
+        copy.data.assign(img.data, img.data + w * h * img.ch);
+        return copy;
+    }
     return resize_linear_taps(img, w, h, false);
 }
 
-Img resize_area(const Img& img, size_t w, size_t h) {
-    if (w == img.w && h == img.h) return img;
+Img resize_area(ImgView img, size_t w, size_t h) {
+    if (w == img.w && h == img.h) {
+        Img copy(w, h, img.ch);
+        copy.data.assign(img.data, img.data + w * h * img.ch);
+        return copy;
+    }
     double scale_x = static_cast<double>(img.w) / static_cast<double>(w);
     double scale_y = static_cast<double>(img.h) / static_cast<double>(h);
     if (scale_x < 1.0 || scale_y < 1.0) {
@@ -307,7 +316,7 @@ Img resize_area(const Img& img, size_t w, size_t h) {
 
     auto hsum = [&](size_t sy, std::vector<float>& buf) {
         std::fill(buf.begin(), buf.end(), 0.0f);
-        const uint8_t* row = img.data.data() + sy * row_len;
+        const uint8_t* row = img.data + sy * row_len;
         for (const auto& t : xt) {
             for (size_t c = 0; c < ch; ++c) {
                 buf[t.d + c] += static_cast<float>(row[t.s + c]) * t.a;
@@ -376,7 +385,7 @@ std::array<double, 9> perspective_transform(const Quad& src, const Quad& dst) {
     return m;
 }
 
-Img warp_perspective_cubic(const Img& img, const std::array<double, 9>& m, size_t w, size_t h) {
+Img warp_perspective_cubic(ImgView img, const std::array<double, 9>& m, size_t w, size_t h) {
     auto inv = invert3(m);
     const auto& tab = bicubic_tab();
     size_t ch = img.ch;
@@ -410,22 +419,22 @@ Img warp_perspective_cubic(const Img& img, const std::array<double, 9>& m, size_
                 cols[j] = inside ? static_cast<size_t>(sx - 1 + j)
                                  : static_cast<size_t>(std::clamp<int64_t>(sx - 1 + j, 0, sw - 1));
             }
-            int64_t sum[4] = {0, 0, 0, 0};
+            int32_t sum[4] = {0, 0, 0, 0};
             for (int i = 0; i < 4; ++i) {
                 size_t yy = inside ? static_cast<size_t>(sy - 1 + i)
                                    : static_cast<size_t>(std::clamp<int64_t>(sy - 1 + i, 0, sh - 1));
-                const uint8_t* row = img.data.data() + yy * img.w * ch;
+                const uint8_t* row = img.data + yy * img.w * ch;
                 for (int j = 0; j < 4; ++j) {
-                    int64_t wv = wt[i * 4 + j];
+                    int32_t wv = wt[i * 4 + j];
                     const uint8_t* px = row + cols[j] * ch;
                     for (size_t c = 0; c < ch; ++c) {
-                        sum[c] += static_cast<int64_t>(px[c]) * wv;
+                        sum[c] += static_cast<int32_t>(px[c]) * wv;
                     }
                 }
             }
             uint8_t* o = out.data.data() + (y * w + x) * ch;
             for (size_t c = 0; c < ch; ++c) {
-                o[c] = static_cast<uint8_t>(std::clamp<int64_t>((sum[c] + (1 << 14)) >> 15, 0, 255));
+                o[c] = static_cast<uint8_t>(std::clamp<int32_t>((sum[c] + (1 << 14)) >> 15, 0, 255));
             }
         }
     }

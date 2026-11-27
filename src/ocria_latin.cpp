@@ -229,25 +229,26 @@ std::vector<OcrLine> OcriaEngine::run(const uint8_t* data, int width, int height
 
     size_t w = static_cast<size_t>(width);
     size_t h = static_cast<size_t>(height);
-    Img img(w, h, 3);
+    Img owned_rgb;
+    ImgView img_view{w, h, 3, data};
     if (channels == 1) {
+        owned_rgb = Img(w, h, 3);
         for (size_t i = 0; i < w * h; ++i) {
             uint8_t v = data[i];
-            img.data[i * 3 + 0] = v;
-            img.data[i * 3 + 1] = v;
-            img.data[i * 3 + 2] = v;
+            owned_rgb.data[i * 3 + 0] = v;
+            owned_rgb.data[i * 3 + 1] = v;
+            owned_rgb.data[i * 3 + 2] = v;
         }
-    } else {
-        img.data.assign(data, data + w * h * 3);
+        img_view = owned_rgb;
     }
 
-    auto boxes = impl_->det.detect(img);
+    auto boxes = impl_->det.detect(img_view);
     auto t1 = Clock::now();
 
     std::vector<Img> crops;
     crops.reserve(boxes.size());
     for (const auto& q : boxes) {
-        crops.push_back(Detector::crop(img, q));
+        crops.push_back(Detector::crop(img_view, q));
     }
     auto t2 = Clock::now();
 
