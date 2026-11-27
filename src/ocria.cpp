@@ -80,6 +80,10 @@ bool is_unicode_punct_or_symbol(uint32_t cp) {
            (cp >= 0xFF5B && cp <= 0xFF65);
 }
 
+} // namespace
+
+namespace detail {
+
 bool is_junk(const std::string& text, float conf) {
     std::string t = trim_ws(text);
     if (t.empty()) return true;
@@ -119,6 +123,10 @@ bool is_junk(const std::string& text, float conf) {
     if (n_chars <= 2 && conf < 0.6f) return true;
     return false;
 }
+
+} // namespace detail
+
+namespace {
 
 bool is_group_compiled(int g) {
     switch (g) {
@@ -309,7 +317,7 @@ std::vector<OcrLine> OcriaEngine::run(const uint8_t* data, int width, int height
         const auto& text = reads[i].first;
         float conf = reads[i].second;
         if (trim_ws(text).empty()) continue;
-        if (impl_->cfg.filter_junk && is_junk(text, conf)) continue;
+        if (impl_->cfg.filter_junk && detail::is_junk(text, conf)) continue;
 
         OcrLine line;
         line.text = text;

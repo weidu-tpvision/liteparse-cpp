@@ -102,6 +102,24 @@ uint32_t mirror_bracket(uint32_t cp) {
     }
 }
 
+uint32_t parse_hex4(const std::string& s, size_t pos) {
+    if (pos + 4 > s.size()) throw std::runtime_error("truncated \\uXXXX escape in charset");
+    uint32_t v = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        char c = s[pos + i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= static_cast<uint32_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= static_cast<uint32_t>(c - 'A' + 10);
+        else throw std::runtime_error("invalid hex digit in charset");
+    }
+    return v;
+}
+
+} // namespace
+
+namespace detail {
+
 /// Lightweight dependency-free visual -> logical RTL reordering for rec_rtl lines.
 /// Reverses the overall codepoint sequence (RTL base direction), mirrors paired
 /// brackets, and restores left-to-right order for embedded Latin/number runs.
@@ -146,20 +164,6 @@ std::string visual_to_logical_rtl(const std::string& s) {
     out.reserve(s.size());
     for (uint32_t cp : cps) append_utf8(out, cp);
     return out;
-}
-
-uint32_t parse_hex4(const std::string& s, size_t pos) {
-    if (pos + 4 > s.size()) throw std::runtime_error("truncated \\uXXXX escape in charset");
-    uint32_t v = 0;
-    for (size_t i = 0; i < 4; ++i) {
-        char c = s[pos + i];
-        v <<= 4;
-        if (c >= '0' && c <= '9') v |= static_cast<uint32_t>(c - '0');
-        else if (c >= 'a' && c <= 'f') v |= static_cast<uint32_t>(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') v |= static_cast<uint32_t>(c - 'A' + 10);
-        else throw std::runtime_error("invalid hex digit in charset");
-    }
-    return v;
 }
 
 /// Minimal RFC-8259 JSON string-array parser for `rec_*.charset.json`.
@@ -218,6 +222,10 @@ std::vector<std::string> load_charset_json(const std::string& path) {
     return out;
 }
 
+} // namespace detail
+
+namespace {
+
 Img prep_line(const Img& crop) {
     Img g = crop.to_gray();
     double raw_w = static_cast<double>(g.w) * static_cast<double>(REC_H) /
@@ -234,7 +242,7 @@ Recognizer::Recognizer(const std::string& model_path,
                        bool visual_rtl,
                        size_t max_run_pixels)
     : session_(model_path, threads),
-      chars_(load_charset_json(charset_path)),
+      chars_(detail::load_charset_json(charset_path)),
       visual_rtl_(visual_rtl),
       max_run_pixels_(max_run_pixels) {
     // Probe timestep stride via one [1, 1, 32, 64] run (matches rec.rs:50-58).
@@ -332,7 +340,7 @@ void Recognizer::read_run(const std::vector<Img>& lines,
             prev = c;
         }
         if (visual_rtl_) {
-            text = visual_to_logical_rtl(text);
+            text = detail::visual_to_logical_rtl(text);
         }
         float mean_conf = conf_cnt > 0 ? static_cast<float>(conf_sum / static_cast<double>(conf_cnt)) : 0.0f;
         out[orig_i] = {std::move(text), mean_conf};

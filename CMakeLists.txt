@@ -172,9 +172,32 @@ if(OCRIA_BUILD_CLI)
             INSTALL_RPATH "$ORIGIN"
         )
     endif()
+endif()
 
-    include(CTest)
-    if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+include(CTest)
+if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    if(EXISTS "${ORT_LIB_PATH}" AND NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/libonnxruntime.so.1")
+        file(CREATE_LINK "${ORT_LIB_PATH}" "${CMAKE_CURRENT_BINARY_DIR}/libonnxruntime.so.1" SYMBOLIC)
+    endif()
+
+    add_executable(ocria_unit_tests tests/unit_tests.cpp)
+    target_include_directories(ocria_unit_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+    )
+    target_compile_options(ocria_unit_tests PRIVATE ${OCRIA_ARCH_FLAGS} -Wall -Wextra)
+    target_link_libraries(ocria_unit_tests PRIVATE ocria)
+    set_target_properties(ocria_unit_tests PROPERTIES
+        BUILD_RPATH "${CMAKE_CURRENT_BINARY_DIR};${ORT_LIB_DIR};$ORIGIN"
+    )
+    add_test(
+        NAME unit_tests
+        COMMAND ocria_unit_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/models/ocria-nano"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/receipt.png"
+    )
+
+    if(OCRIA_BUILD_CLI)
         add_test(
             NAME smoke_receipt
             COMMAND ocria_cli

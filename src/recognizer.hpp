@@ -10,6 +10,11 @@
 
 namespace ocria {
 
+namespace detail {
+std::string visual_to_logical_rtl(const std::string& s);
+std::vector<std::string> load_charset_json(const std::string& path);
+} // namespace detail
+
 class Recognizer {
 public:
     Recognizer(const std::string& model_path,
