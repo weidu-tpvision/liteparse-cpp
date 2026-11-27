@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(liteparse_cpp LANGUAGES CXX)
+project(liteparse_cpp VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,19 +56,12 @@ find_package(Threads REQUIRED)
 
 # Normalize target architecture (supports Linux x86/x86_64, arm64/aarch64, arm32/armv7-a)
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _PROC)
-set(OCRIA_ARCH_FLAGS "")
+set(OCRIA_OPT_FLAG "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+set(OCRIA_ARCH_FLAGS "${OCRIA_OPT_FLAG}")
 if(OCRIA_ENABLE_ARCH_FLAGS AND NOT CMAKE_CXX_FLAGS MATCHES "-march=")
-    if(_PROC MATCHES "^(x86_64|amd64|i[3-6]86|x86)$")
-        set(OCRIA_ARCH_FLAGS -O3)
-    elseif(_PROC MATCHES "^(aarch64|arm64)$")
-        set(OCRIA_ARCH_FLAGS -O3)
-    elseif(_PROC MATCHES "^(arm|armv7|armv7l|armv7-a|arm32)")
-        set(OCRIA_ARCH_FLAGS -O3 -march=armv7-a -mfpu=neon -mfloat-abi=hard)
-    else()
-        set(OCRIA_ARCH_FLAGS -O3)
+    if(_PROC MATCHES "^(arm|armv7|armv7l|armv7-a|arm32)")
+        list(APPEND OCRIA_ARCH_FLAGS -march=armv7-a -mfpu=neon -mfloat-abi=hard)
     endif()
-else()
-    set(OCRIA_ARCH_FLAGS -O3)
 endif()
 
 message(STATUS "liteparse_cpp target: ${CMAKE_SYSTEM_PROCESSOR} | scripts: ${_ENABLED_SCRIPTS} | router: ${OCRIA_ENABLE_ROUTER}")
@@ -115,40 +108,47 @@ set(OCRIA_SOURCES
     src/ort_session.cpp
     src/detector.cpp
     src/recognizer.cpp
-    src/ocria_latin.cpp
+    src/ocria.cpp
 )
 if(OCRIA_ENABLE_ROUTER)
     list(APPEND OCRIA_SOURCES src/router.cpp)
 endif()
 
-add_library(ocria_latin STATIC ${OCRIA_SOURCES})
+add_library(ocria STATIC ${OCRIA_SOURCES})
+add_library(ocria::ocria ALIAS ocria)
+add_library(ocria_latin ALIAS ocria)
+
+set_target_properties(ocria PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+)
 
 if(OCRIA_ENABLE_LATIN)
-    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_LATIN=1)
+    target_compile_definitions(ocria PRIVATE OCRIA_HAS_LATIN=1)
 endif()
 if(OCRIA_ENABLE_CJK)
-    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_CJK=1)
+    target_compile_definitions(ocria PRIVATE OCRIA_HAS_CJK=1)
 endif()
 if(OCRIA_ENABLE_RTL)
-    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_RTL=1)
+    target_compile_definitions(ocria PRIVATE OCRIA_HAS_RTL=1)
 endif()
 if(OCRIA_ENABLE_WORLD)
-    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_WORLD=1)
+    target_compile_definitions(ocria PRIVATE OCRIA_HAS_WORLD=1)
 endif()
 if(OCRIA_ENABLE_ROUTER)
-    target_compile_definitions(ocria_latin PRIVATE OCRIA_HAS_ROUTER=1)
+    target_compile_definitions(ocria PRIVATE OCRIA_HAS_ROUTER=1)
 endif()
 
-target_include_directories(ocria_latin
+target_include_directories(ocria
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${ORT_INCLUDE_DIR}
 )
 
-target_compile_options(ocria_latin PRIVATE ${OCRIA_ARCH_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-target_link_libraries(ocria_latin PUBLIC "${ORT_LIB_PATH}" Threads::Threads m)
+target_compile_options(ocria PRIVATE ${OCRIA_ARCH_FLAGS} -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(ocria PUBLIC "${ORT_LIB_PATH}" Threads::Threads m)
 
 if(OCRIA_BUILD_CLI)
     add_executable(ocria_cli src/main.cpp)
@@ -156,7 +156,7 @@ if(OCRIA_BUILD_CLI)
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party
     )
     target_compile_options(ocria_cli PRIVATE ${OCRIA_ARCH_FLAGS} -Wall -Wextra)
-    target_link_libraries(ocria_cli PRIVATE ocria_latin)
+    target_link_libraries(ocria_cli PRIVATE ocria)
 
     if(CMAKE_CROSSCOMPILING)
         set_target_properties(ocria_cli PROPERTIES
@@ -187,3 +187,41 @@ if(OCRIA_BUILD_CLI)
         )
     endif()
 endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+install(TARGETS ocria
+    EXPORT ocriaTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+if(OCRIA_BUILD_CLI)
+    install(TARGETS ocria_cli
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+endif()
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+install(EXPORT ocriaTargets
+    FILE ocriaTargets.cmake
+    NAMESPACE ocria::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ocria
+)
+
+configure_package_config_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ocriaConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/ocriaConfig.cmake"
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ocria
+)
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/ocriaConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/ocriaConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/ocriaConfigVersion.cmake"
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ocria
+)

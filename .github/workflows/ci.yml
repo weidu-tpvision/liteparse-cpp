@@ -54,4 +54,4 @@ jobs:
             -DORT_LIB_PATH=/tmp/fake_ort/libonnxruntime.so \
             -DOCRIA_ENABLE_ALL=ON \
             -DOCRIA_BUILD_CLI=OFF
-          cmake --build build-${{ matrix.arch }} --target ocria_latin -j
+          cmake --build build-${{ matrix.arch }} --target ocria -j
