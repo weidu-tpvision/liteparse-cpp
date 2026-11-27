@@ -25,6 +25,32 @@ jobs:
           cmake -S . -B build-all -DCMAKE_BUILD_TYPE=Release -DOCRIA_ENABLE_ALL=ON
           cmake --build build-all -j
           ctest --test-dir build-all --output-on-failure
+      - name: Install Pillow and multilingual fonts for parity verifier
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pil fonts-arphic-uming fonts-dejavu-core fonts-tlwg-garuda fontconfig
+      - name: Run full multilingual & 180-deg flip parity verifier
+        run: python3 tests/verify_parity.py --cli build-all/ocria_cli
+
+  sanitizers-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch ORT 1.31.1 headers + runtime and Latin models
+        run: |
+          python3 scripts/fetch_headers.py --with-runtime
+          python3 scripts/fetch_models.py
+      - name: Build & test with ASan + UBSan (Debug)
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          cmake -S . -B build-asan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-asan -j
+          ctest --test-dir build-asan --output-on-failure
 
   cross-compile-check:
     runs-on: ubuntu-latest

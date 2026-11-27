@@ -88,7 +88,10 @@ def verify_router_flip(cli_bin: Path, tmp: Path) -> None:
     assert "Article Count Amount Tax" in joined and "SUM $94,75" in joined and "GROSS $75,80" in joined, (
         f"[router-flip] Failed 180-deg recovery: {joined!r}"
     )
-    print("  [PASS] router.onnx 180-deg flip detection verified")
+    assert joined.index("Article Count Amount Tax") < joined.index("SUM $94,75"), (
+        f"[router-flip] Reading order was not restored after 180-deg flip: {joined!r}"
+    )
+    print("  [PASS] router.onnx 180-deg flip detection & reading order verified")
 
 
 def verify_cjk(cli_bin: Path, tmp: Path) -> None:
