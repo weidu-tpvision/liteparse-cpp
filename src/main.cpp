@@ -3,14 +3,48 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
 namespace {
+
+bool parse_int(const char* s, int& out, int min_val) {
+    if (!s || !*s) return false;
+    errno = 0;
+    char* end = nullptr;
+    long v = std::strtol(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0' || v < min_val || v > std::numeric_limits<int>::max()) {
+        return false;
+    }
+    out = static_cast<int>(v);
+    return true;
+}
+
+bool parse_size(const char* s, size_t& out) {
+    if (!s || !*s || *s == '-') return false;
+    errno = 0;
+    char* end = nullptr;
+    unsigned long long v = std::strtoull(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0') return false;
+    out = static_cast<size_t>(v);
+    return true;
+}
+
+bool parse_float(const char* s, float& out, float min_val) {
+    if (!s || !*s) return false;
+    errno = 0;
+    char* end = nullptr;
+    float v = std::strtof(s, &end);
+    if (errno != 0 || end == s || *end != '\0' || v < min_val) return false;
+    out = v;
+    return true;
+}
 
 const char* script_name(ocria::ScriptGroup g) {
     switch (g) {
@@ -54,19 +88,31 @@ std::string json_escape(const std::string& s) {
     return out;
 }
 
-void print_usage(const char* prog) {
-    std::cerr << "Usage: " << prog << " <model_dir> <image_path> [options]\n"
-              << "  --long-side <N>        Detector max long side (default 1600)\n"
-              << "  --threads <N>          ORT intra-op threads (default 0 = auto)\n"
-              << "  --script <name>        auto|latin|cjk|rtl|world (default auto)\n"
-              << "  --no-router            Disable router.onnx even if compiled in\n"
-              << "  --repeat <N>           Run N times and report warm timings (default 1)\n"
-              << "  --json                 Emit JSON output\n";
+void print_usage(const char* prog, std::ostream& os = std::cerr) {
+    os << "Usage: " << prog << " <model_dir> <image_path> [options]\n"
+       << "  -h, --help             Show this help message\n"
+       << "  --long-side <N>        Detector max long side (default 1600)\n"
+       << "  --det-thresh <F>       Detector probability threshold (default from det.meta.json)\n"
+       << "  --det-min-score <F>    Minimum mean component score (default 0.6)\n"
+       << "  --det-merge <F>        Collinear box merge gap in line-heights, 0=off (default 0.6)\n"
+       << "  --threads <N>          ORT intra-op threads (default 0 = auto)\n"
+       << "  --max-run-pixels <N>   Max pixels per recognizer batch, 0=unbounded (default 0)\n"
+       << "  --script <name>        auto|latin|cjk|rtl|world (default auto)\n"
+       << "  --no-router            Disable router.onnx even if compiled in\n"
+       << "  --no-filter-junk       Keep symbol-only and tiny low-confidence detections\n"
+       << "  --repeat <N>           Run N times and report warm timings (default 1)\n"
+       << "  --json                 Emit JSON output (including bbox and quad)\n";
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "-h") == 0 || std::strcmp(argv[i], "--help") == 0) {
+            print_usage(argv[0], std::cout);
+            return 0;
+        }
+    }
     if (argc < 3) {
         print_usage(argv[0]);
         return 1;
@@ -80,9 +126,35 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--long-side" && i + 1 < argc) {
-            cfg.det_long_side = std::atoi(argv[++i]);
+            if (!parse_int(argv[++i], cfg.det_long_side, 32)) {
+                std::cerr << "Invalid --long-side value (expected integer >= 32)\n";
+                return 1;
+            }
+        } else if (arg == "--det-thresh" && i + 1 < argc) {
+            if (!parse_float(argv[++i], cfg.det_thresh, 0.0f) || cfg.det_thresh > 1.0f) {
+                std::cerr << "Invalid --det-thresh value (expected float in [0, 1])\n";
+                return 1;
+            }
+        } else if (arg == "--det-min-score" && i + 1 < argc) {
+            if (!parse_float(argv[++i], cfg.det_min_score, 0.0f) || cfg.det_min_score > 1.0f) {
+                std::cerr << "Invalid --det-min-score value (expected float in [0, 1])\n";
+                return 1;
+            }
+        } else if (arg == "--det-merge" && i + 1 < argc) {
+            if (!parse_float(argv[++i], cfg.det_merge, 0.0f)) {
+                std::cerr << "Invalid --det-merge value (expected float >= 0)\n";
+                return 1;
+            }
         } else if (arg == "--threads" && i + 1 < argc) {
-            cfg.threads = std::atoi(argv[++i]);
+            if (!parse_int(argv[++i], cfg.threads, 0)) {
+                std::cerr << "Invalid --threads value (expected integer >= 0)\n";
+                return 1;
+            }
+        } else if (arg == "--max-run-pixels" && i + 1 < argc) {
+            if (!parse_size(argv[++i], cfg.max_run_pixels)) {
+                std::cerr << "Invalid --max-run-pixels value (expected unsigned integer)\n";
+                return 1;
+            }
         } else if (arg == "--script" && i + 1 < argc) {
             int s = parse_script_arg(argv[++i]);
             if (s < -1) {
@@ -92,11 +164,17 @@ int main(int argc, char** argv) {
             cfg.force_script = s;
         } else if (arg == "--no-router") {
             cfg.enable_router = false;
+        } else if (arg == "--no-filter-junk") {
+            cfg.filter_junk = false;
         } else if (arg == "--repeat" && i + 1 < argc) {
-            repeat = std::max(1, std::atoi(argv[++i]));
+            if (!parse_int(argv[++i], repeat, 1)) {
+                std::cerr << "Invalid --repeat value (expected integer >= 1)\n";
+                return 1;
+            }
         } else if (arg == "--json") {
             as_json = true;
         } else {
+            std::cerr << "Unknown or incomplete argument: " << arg << "\n";
             print_usage(argv[0]);
             return 1;
         }
@@ -140,7 +218,11 @@ int main(int argc, char** argv) {
                           << "\"script\": \"" << script_name(l.script) << "\", "
                           << "\"confidence\": " << l.confidence << ", "
                           << "\"bbox\": [" << l.bbox[0] << ", " << l.bbox[1] << ", "
-                          << l.bbox[2] << ", " << l.bbox[3] << "]}"
+                          << l.bbox[2] << ", " << l.bbox[3] << "], "
+                          << "\"quad\": [[" << l.quad[0][0] << ", " << l.quad[0][1] << "], "
+                          << "[" << l.quad[1][0] << ", " << l.quad[1][1] << "], "
+                          << "[" << l.quad[2][0] << ", " << l.quad[2][1] << "], "
+                          << "[" << l.quad[3][0] << ", " << l.quad[3][1] << "]]}"
                           << (i + 1 < lines.size() ? "," : "") << "\n";
             }
             std::cout << "  ]\n}\n";

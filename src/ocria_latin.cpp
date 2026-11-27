@@ -223,8 +223,8 @@ std::vector<OcrLine> OcriaEngine::run(const uint8_t* data, int width, int height
     using Clock = std::chrono::steady_clock;
     auto t0 = Clock::now();
 
-    if (!data || width <= 0 || height <= 0 || (channels != 1 && channels != 3)) {
-        throw std::invalid_argument("invalid image buffer (expected 1 or 3 channels)");
+    if (!data || width <= 0 || height <= 0 || (channels != 1 && channels != 3 && channels != 4)) {
+        throw std::invalid_argument("invalid image buffer (expected 1, 3, or 4 channels)");
     }
 
     size_t w = static_cast<size_t>(width);
@@ -238,6 +238,14 @@ std::vector<OcrLine> OcriaEngine::run(const uint8_t* data, int width, int height
             owned_rgb.data[i * 3 + 0] = v;
             owned_rgb.data[i * 3 + 1] = v;
             owned_rgb.data[i * 3 + 2] = v;
+        }
+        img_view = owned_rgb;
+    } else if (channels == 4) {
+        owned_rgb = Img(w, h, 3);
+        for (size_t i = 0; i < w * h; ++i) {
+            owned_rgb.data[i * 3 + 0] = data[i * 4 + 0];
+            owned_rgb.data[i * 3 + 1] = data[i * 4 + 1];
+            owned_rgb.data[i * 3 + 2] = data[i * 4 + 2];
         }
         img_view = owned_rgb;
     }

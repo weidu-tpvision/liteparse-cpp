@@ -53,7 +53,7 @@ public:
     OcriaEngine(OcriaEngine&&) noexcept;
     OcriaEngine& operator=(OcriaEngine&&) noexcept;
 
-    /// Run OCR on an 8-bit row-major image (channels = 1 or 3).
+    /// Run OCR on an 8-bit row-major image (channels = 1 Gray, 3 RGB, or 4 RGBA).
     std::vector<OcrLine> run(const uint8_t* data, int width, int height, int channels,
                              OcrTimings* timings = nullptr) const;
 
