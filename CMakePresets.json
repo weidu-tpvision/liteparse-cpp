@@ -1,0 +1,94 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "x86",
+      "displayName": "Linux x86_64 (Latin)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/x86"
+    },
+    {
+      "name": "x86-all",
+      "displayName": "Linux x86_64 (All scripts + router)",
+      "inherits": "x86",
+      "cacheVariables": {
+        "OCRIA_ENABLE_ALL": "ON"
+      }
+    },
+    {
+      "name": "arm64",
+      "displayName": "Linux arm64 (Latin)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/arm64"
+    },
+    {
+      "name": "arm64-all",
+      "displayName": "Linux arm64 (All scripts + router)",
+      "inherits": "arm64",
+      "cacheVariables": {
+        "OCRIA_ENABLE_ALL": "ON"
+      }
+    },
+    {
+      "name": "arm32",
+      "displayName": "Linux arm32 cross-compile (Latin)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/arm32",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-linux-arm32.cmake"
+    },
+    {
+      "name": "arm32-all",
+      "displayName": "Linux arm32 cross-compile (All scripts + router)",
+      "inherits": "arm32",
+      "cacheVariables": {
+        "OCRIA_ENABLE_ALL": "ON"
+      }
+    },
+    {
+      "name": "cross-x86",
+      "displayName": "Linux x86_64 cross-compile",
+      "inherits": "x86",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-linux-x86_64.cmake"
+    },
+    {
+      "name": "cross-arm64",
+      "displayName": "Linux arm64 cross-compile",
+      "inherits": "arm64",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-linux-arm64.cmake"
+    }
+  ],
+  "buildPresets": [
+    { "name": "x86", "configurePreset": "x86" },
+    { "name": "x86-all", "configurePreset": "x86-all" },
+    { "name": "arm64", "configurePreset": "arm64" },
+    { "name": "arm64-all", "configurePreset": "arm64-all" },
+    { "name": "arm32", "configurePreset": "arm32" },
+    { "name": "arm32-all", "configurePreset": "arm32-all" },
+    { "name": "cross-x86", "configurePreset": "cross-x86" },
+    { "name": "cross-arm64", "configurePreset": "cross-arm64" }
+  ],
+  "testPresets": [
+    {
+      "name": "x86",
+      "configurePreset": "x86",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "arm64",
+      "configurePreset": "arm64",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import subprocess
 import tempfile
 
@@ -22,6 +23,15 @@ MODEL_DIR = Path(
     os.environ.get("LITEPARSE_MODEL_DIR", str(REPO_ROOT / "models"))
 ) / "ocria-nano"
 RECEIPT_PNG = REPO_ROOT / "tests" / "data" / "receipt.png"
+
+
+def default_cli_path() -> str:
+    arch = platform.machine().lower()
+    sub = "arm64" if arch in ("aarch64", "arm64") else ("arm32" if arch.startswith("arm") else "x86")
+    for cand in (REPO_ROOT / "build" / sub / "ocria_cli", REPO_ROOT / "build" / "ocria_cli"):
+        if cand.exists():
+            return str(cand)
+    return str(REPO_ROOT / "build" / sub / "ocria_cli")
 
 
 def run_cli(cli_bin: Path, image_path: Path, extra_args: list[str] | None = None) -> dict:
@@ -145,7 +155,7 @@ def verify_world(cli_bin: Path, tmp: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Verify all enabled ocria-nano models in liteparse-cpp")
-    ap.add_argument("--cli", default=str(REPO_ROOT / "build" / "ocria_cli"), help="Path to ocria_cli binary")
+    ap.add_argument("--cli", default=default_cli_path(), help="Path to ocria_cli binary")
     args = ap.parse_args()
     cli_bin = Path(args.cli)
 

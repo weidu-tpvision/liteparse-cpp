@@ -36,48 +36,42 @@ Standalone, zero-OpenCV **C++17** port of [LiteParse](https://github.com/run-lla
    python3 scripts/fetch_models.py --all              # All 4 scripts + router (~13.3 MB)
    ```
 
-3. **Build & test**:
+3. **Build & test** (all builds live under `build/{x86,arm64,arm32}` via `CMakePresets.json` or `-B`):
    ```bash
-   # Minimal Latin-only build
-   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-   cmake --build build -j
-   ctest --test-dir build --output-on-failure
+   # Minimal Latin-only build (replace x86 with arm64 on aarch64 hosts)
+   cmake --preset x86
+   cmake --build --preset x86 -j
+   ctest --preset x86
 
    # Full multilingual build (all 4 scripts + router)
-   cmake -S . -B build-all -DCMAKE_BUILD_TYPE=Release -DOCRIA_ENABLE_ALL=ON
-   cmake --build build-all -j
-   python3 tests/verify_parity.py --cli build-all/ocria_cli
+   cmake --preset x86-all
+   cmake --build --preset x86-all -j
+   python3 tests/verify_parity.py --cli build/x86/ocria_cli
    ```
 
 4. **Run CLI**:
    ```bash
-   ./build/ocria_cli models/ocria-nano tests/data/receipt.png --threads 4
+   ./build/x86/ocria_cli models/ocria-nano tests/data/receipt.png --threads 4
    ```
 
 ---
 
-## Cross-Compiling (`x86_64`, `arm64`, `arm32`)
+## Cross-Compiling (`x86`, `arm64`, `arm32`)
 
-Fetch headers once (`python3 scripts/fetch_headers.py`), then pass the toolchain file, desired `OCRIA_ENABLE_*` flags, and your target `libonnxruntime.so`:
+Fetch headers once (`python3 scripts/fetch_headers.py`), then pass the toolchain file (or preset), desired `OCRIA_ENABLE_*` flags, and your target `libonnxruntime.so`:
 
 ```bash
 # Linux x86_64
-cmake -S . -B build-x86_64 \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-linux-x86_64.cmake \
-  -DORT_LIB_PATH=/path/to/x86_64/libonnxruntime.so
-cmake --build build-x86_64 -j
+cmake --preset cross-x86 -DORT_LIB_PATH=/path/to/x86_64/libonnxruntime.so
+cmake --build build/x86 -j
 
 # Linux arm64 (aarch64)
-cmake -S . -B build-arm64 \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-linux-arm64.cmake \
-  -DORT_LIB_PATH=/path/to/arm64/libonnxruntime.so
-cmake --build build-arm64 -j
+cmake --preset cross-arm64 -DORT_LIB_PATH=/path/to/arm64/libonnxruntime.so
+cmake --build build/arm64 -j
 
 # Linux arm32 (armv7-a, NEON hard-float)
-cmake -S . -B build-arm32 \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-linux-arm32.cmake \
-  -DORT_LIB_PATH=/path/to/arm32/libonnxruntime.so
-cmake --build build-arm32 -j
+cmake --preset arm32 -DORT_LIB_PATH=/path/to/arm32/libonnxruntime.so
+cmake --build build/arm32 -j
 ```
 
 *(Cross-compiled binaries use `$ORIGIN` RPATH, so placing `libonnxruntime.so.1` alongside `ocria_cli` works on target without setting `LD_LIBRARY_PATH`. If your target `libonnxruntime.so` is older than 1.31.1 — e.g. 1.24.0 — also pass `-DORT_INCLUDE_DIR=/path/to/matching/include` so `ORT_API_VERSION` matches the target runtime.)*
