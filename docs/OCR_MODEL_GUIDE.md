@@ -28,19 +28,21 @@ print(result.text)
 
 ---
 
-## 2. Model Spec & Architecture (`v1.0.0`)
+## 2. Model Spec & Architecture (`v1.5.0` & `v1.0.0`)
 
-Published at `https://huggingface.co/llamaindex/OCRia-nano-1/resolve/v1.0.0`.
+- **v1.5.0 (default)**: `https://huggingface.co/llamaindex/OCRia-nano/resolve/v1.5.0` (`input_h = 48` via `rec_*.meta.json`, `max_w = 1920`, includes `rec_latin.u8.onnx` for non-VNNI `x86_64`).
+- **v1.0.0 (legacy compact)**: `https://huggingface.co/llamaindex/OCRia-nano-1/resolve/v1.0.0` (`input_h = 32`, `max_w = 1280`).
+- **`liteparse-cpp` supports both versions with the same binary**: `OcriaEngine` reads `rec_<group>.meta.json` (`input_h`, `xscale`, `visual_rtl`) and defaults to `input_h = 32` when absent.
 
-| Model | Size | Purpose | Input (`f32`, NCHW) | Outputs |
-|---|---:|---|---|---|
-| `det.onnx` | 348 KB | Line segmentation detector | `[1, 3, H, W]` (`H,W` mult of 32, max side 1600, RGB) | `prob`: `[1, 1, H/s, W/s]` (`f32`) |
-| `router.onnx` | 159 KB | Script router + 180° flip | `[B, 1, 32, 512]` (grayscale, `B<=64`) | `group`: `[B, 4]` (`latin,cjk,rtl,world`), `flip`: `[B, 2]` |
-| `rec_latin.onnx` | 944 KB | Latin/Cyrillic/Greek CTC | `[B, 1, 32, W_pad]` (`W_pad` mult of 128, `<=1280`) | `ids`: `[B, T]` (`i64`), `conf`: `[B, T]` (`f32`) |
-| `rec_cjk.onnx` | 5.08 MB | CJK CTC recognizer | `[B, 1, 32, W_pad]` | `ids`: `[B, T]` (`i64`), `conf`: `[B, T]` (`f32`) |
-| `rec_rtl.onnx` | 2.84 MB | Arabic/Hebrew CTC (`visual_rtl`) | `[B, 1, 32, W_pad]` | `ids`: `[B, T]` (`i64`), `conf`: `[B, T]` (`f32`) |
-| `rec_world.onnx` | 3.91 MB | ~17 other scripts CTC | `[B, 1, 32, W_pad]` | `ids`: `[B, T]` (`i64`), `conf`: `[B, T]` (`f32`) |
-| `tablenet.onnx` | 17.18 MB | Optional LayoutNet/TableNet | 66-d unit features + optional `[1, 1, 1024, 1024]` ink canvas | Table/block node & pair logits |
+| Model | v1.5.0 Size | v1.0.0 Size | Purpose | Input (`f32`, NCHW) | Outputs |
+|---|---:|---:|---|---|---|
+| `det.onnx` | 1.84 MB | 348 KB | Line segmentation detector | `[1, 3, H, W]` (`H,W` mult of 32, max side 1600, RGB) | `prob`: `[1, 1, H/s, W/s]` (`f32`) |
+| `router.onnx` | 159 KB | 159 KB | Script router + orientation | `[B, 1, 32, 512]` (grayscale, `B<=64`) | `group`: `[B, 4]`, `flip`: `[B, 2]` or `[B, 4]` |
+| `rec_latin.onnx` | 4.92 MB | 944 KB | Latin/Cyrillic/Greek CTC (`+u8` on non-VNNI x86_64) | `[B, 1, input_h, W_pad]` (`W_pad` mult of 128, `<=1920` / `1280`) | `ids`: `[B, T]` (`i64`), `conf`: `[B, T]` (`f32`) |
+| `rec_cjk.onnx` | 5.55 MB | 5.08 MB | CJK CTC recognizer | `[B, 1, input_h, W_pad]` | `ids`: `[B, T]` (`i64`), `conf`: `[B, T]` (`f32`) |
+| `rec_rtl.onnx` | 4.73 MB | 2.84 MB | Arabic/Hebrew CTC (`visual_rtl`) | `[B, 1, input_h, W_pad]` | `ids`: `[B, T]` (`i64`), `conf`: `[B, T]` (`f32`) |
+| `rec_world.onnx` | 11.05 MB | 3.91 MB | ~17 other scripts CTC | `[B, 1, input_h, W_pad]` | `ids`: `[B, T]` (`i64`), `conf`: `[B, T]` (`f32`) |
+| `tablenet.onnx` | 25.32 MB | 17.18 MB | Optional LayoutNet/TableNet (not used in `liteparse-cpp`) | 768×768 / layout features | Table/block logits |
 
 > **Why it's fast on CPU/TVs:** `rec_*.onnx` performs argmax + confidence scoring **inside the ONNX graph**, emitting `[B, T]` `ids` and `conf` instead of `[B, T, Vocab]` logits.
 
@@ -66,9 +68,11 @@ x = pixel_u8 / 127.5 - 1.0   # 0 (black) -> -1.0, 255 (white) -> +1.0
    - **Tile horizontally** (`x[:, xx] = img[:, xx % w]`) to fixed width `512`.
    - Normalize, batch up to 64 → `[B, 1, 32, 512]`.
 4. **Recognizer (`rec_*.onnx`)**:
-   - Grayscale, resize to height `32`, clamp width to `[8, 1280]`.
+   - Read `input_h` (48 for v1.5.0, 32 default for v1.0.0) and `xscale` (1.0 default) from `rec_<group>.meta.json`.
+   - `max_w = max(1280, ceil(1280 * max(1.0, input_h * xscale / 32.0)))` (`1920` for v1.5.0, `1280` for v1.0.0).
+   - Grayscale, resize to height `input_h`, clamp width to `[8, max_w]`.
    - Sort by width, batch up to `32`, right-pad width to a multiple of `128` using **`+1.0` (white)**.
-   - Normalize active pixels → `[B, 1, 32, W_pad]`.
+   - Normalize active pixels → `[B, 1, input_h, W_pad]`.
 
 ---
 
