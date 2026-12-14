@@ -95,6 +95,8 @@ void print_usage(const char* prog, std::ostream& os = std::cerr) {
        << "  --det-thresh <F>       Detector probability threshold (default from det.meta.json)\n"
        << "  --det-min-score <F>    Minimum mean component score (default 0.6)\n"
        << "  --det-merge <F>        Collinear box merge gap in line-heights, 0=off (default 0.6)\n"
+       << "  --adaptive-max-side N  Adaptive small-print 2nd pass max long side, 0=off (default 3200)\n"
+       << "  --no-sideways          Disable 90/270-deg sideways page retry\n"
        << "  --threads <N>          ORT intra-op threads (default 0 = auto)\n"
        << "  --max-run-pixels <N>   Max pixels per recognizer batch, 0=unbounded (default 0)\n"
        << "  --script <name>        auto|latin|cjk|rtl|world (default auto)\n"
@@ -145,6 +147,13 @@ int main(int argc, char** argv) {
                 std::cerr << "Invalid --det-merge value (expected float >= 0)\n";
                 return 1;
             }
+        } else if (arg == "--adaptive-max-side" && i + 1 < argc) {
+            if (!parse_int(argv[++i], cfg.det_adaptive_max_side, 0)) {
+                std::cerr << "Invalid --adaptive-max-side value (expected integer >= 0)\n";
+                return 1;
+            }
+        } else if (arg == "--no-sideways") {
+            cfg.enable_sideways_retry = false;
         } else if (arg == "--threads" && i + 1 < argc) {
             if (!parse_int(argv[++i], cfg.threads, 0)) {
                 std::cerr << "Invalid --threads value (expected integer >= 0)\n";

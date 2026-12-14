@@ -104,6 +104,24 @@ def verify_router_flip(cli_bin: Path, tmp: Path) -> None:
     print("  [PASS] router.onnx 180-deg flip detection & reading order verified")
 
 
+def verify_sideways(cli_bin: Path, tmp: Path, has_router: bool) -> None:
+    from PIL import Image
+
+    # 90 deg CW (so rot90(1) CCW makes it upright) works even without router;
+    # 90 deg CCW (270 deg CW) additionally relies on router 180-deg flip.
+    angles = (-90, 90) if has_router else (-90,)
+    for angle in angles:
+        img_path = tmp / f"receipt_rot_{angle}.png"
+        Image.open(RECEIPT_PNG).rotate(angle, expand=True).save(img_path)
+        res = run_cli(cli_bin, img_path)
+        joined = " ".join(l["text"] for l in res["lines"])
+        print(f"[sideways {angle:+d}deg] -> {joined[:80]}...")
+        assert "Article Count Amount Tax" in joined and "SUM $94,75" in joined and "GROSS $75,80" in joined, (
+            f"[sideways {angle:+d}deg] Failed sideways recovery: {joined!r}"
+        )
+    print(f"  [PASS] sideways retry verified for angles={angles}")
+
+
 def verify_cjk(cli_bin: Path, tmp: Path) -> None:
     font = find_font(["uming", "ukai", "NotoSansCJK", "DroidSansFallback"])
     assert font, "No CJK font found on host to synthesize CJK test image"
@@ -167,6 +185,7 @@ def main() -> None:
         tmp = Path(td)
         if has_router:
             verify_router_flip(cli_bin, tmp)
+        verify_sideways(cli_bin, tmp, has_router)
         if "cjk" in loaded:
             verify_cjk(cli_bin, tmp)
         if "rtl" in loaded:

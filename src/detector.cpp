@@ -11,6 +11,9 @@ namespace ocria {
 namespace {
 
 constexpr float SHRINK = 0.3f;
+constexpr float ADAPTIVE_MIN_GAIN = 1.15f;
+constexpr float ADAPTIVE_MIN_TEXT_H = 6.0f;
+constexpr float DISPLAY_RATIO = 3.0f;
 
 inline float norm2(float x, float y) {
     return std::sqrt(x * x + y * y);
@@ -18,6 +21,38 @@ inline float norm2(float x, float y) {
 
 inline float dist2(const std::array<float, 2>& a, const std::array<float, 2>& b) {
     return norm2(a[0] - b[0], a[1] - b[1]);
+}
+
+inline float quad_h(const Quad& q) {
+    return norm2(q[3][0] - q[0][0], q[3][1] - q[0][1]);
+}
+
+inline std::array<float, 2> quad_centre(const Quad& q) {
+    return {(q[0][0] + q[1][0] + q[2][0] + q[3][0]) * 0.25f,
+            (q[0][1] + q[1][1] + q[2][1] + q[3][1]) * 0.25f};
+}
+
+struct Extent {
+    float x0, y0, x1, y1;
+};
+
+inline Extent quad_extent(const Quad& q) {
+    Extent e{std::numeric_limits<float>::infinity(),
+             std::numeric_limits<float>::infinity(),
+             -std::numeric_limits<float>::infinity(),
+             -std::numeric_limits<float>::infinity()};
+    for (const auto& p : q) {
+        e.x0 = std::min(e.x0, p[0]);
+        e.y0 = std::min(e.y0, p[1]);
+        e.x1 = std::max(e.x1, p[0]);
+        e.y1 = std::max(e.y1, p[1]);
+    }
+    return e;
+}
+
+inline bool point_inside(const Quad& q, const std::array<float, 2>& p) {
+    Extent e = quad_extent(q);
+    return p[0] >= e.x0 && p[0] <= e.x1 && p[1] >= e.y0 && p[1] <= e.y1;
 }
 
 inline float min_y(const Quad& q) {
@@ -75,6 +110,63 @@ Quad order_quad(const Quad& q) {
     int br = pick([&](int i) { return a[i] + b[i]; }, true);
     int bl = pick([&](int i) { return a[i] - b[i]; }, false);
     return {q[tl], q[tr], q[br], q[bl]};
+}
+
+std::vector<Quad> merge_scales(const std::vector<Quad>& coarse,
+                               const std::vector<Quad>& fine,
+                               float display_h) {
+    constexpr float SAME_LINE_H = 0.6f;
+    constexpr float MISSED = 0.2f;
+    constexpr float BLOB = 0.4f;
+    constexpr float WHOLE = 0.8f;
+
+    std::vector<uint8_t> drop_fine(fine.size(), 0);
+    std::vector<Quad> kept;
+    for (const auto& b : coarse) {
+        float bh = quad_h(b);
+        if (bh < display_h) continue;
+        Extent be = quad_extent(b);
+        float area = std::max(1.0f, (be.x1 - be.x0) * (be.y1 - be.y0));
+        float covered = 0.0f;
+        for (const auto& f : fine) {
+            Extent fe = quad_extent(f);
+            float iw = std::max(0.0f, std::min(fe.x1, be.x1) - std::max(fe.x0, be.x0));
+            float ih = std::max(0.0f, std::min(fe.y1, be.y1) - std::max(fe.y0, be.y0));
+            covered += iw * ih;
+        }
+        if (covered < MISSED * area) {
+            kept.push_back(b);
+            continue;
+        }
+        std::vector<size_t> pieces;
+        float lower_area = 0.0f;
+        for (size_t i = 0; i < fine.size(); ++i) {
+            if (drop_fine[i]) continue;
+            if (!point_inside(b, quad_centre(fine[i]))) continue;
+            if (quad_h(fine[i]) >= SAME_LINE_H * bh) {
+                pieces.push_back(i);
+            } else {
+                Extent fe = quad_extent(fine[i]);
+                lower_area += (fe.x1 - fe.x0) * (fe.y1 - fe.y0);
+            }
+        }
+        if (pieces.empty() || lower_area >= BLOB * area) {
+            continue;
+        }
+        float max_span = 0.0f;
+        for (size_t i : pieces) {
+            Extent fe = quad_extent(fine[i]);
+            max_span = std::max(max_span, fe.x1 - fe.x0);
+        }
+        if (pieces.size() >= 2 || max_span < WHOLE * (be.x1 - be.x0)) {
+            kept.push_back(b);
+            for (size_t i : pieces) drop_fine[i] = 1;
+        }
+    }
+    for (size_t i = 0; i < fine.size(); ++i) {
+        if (!drop_fine[i]) kept.push_back(fine[i]);
+    }
+    return kept;
 }
 
 } // namespace detail
@@ -190,6 +282,15 @@ std::vector<Quad> merge_collinear(const std::vector<Quad>& boxes, float gap) {
     return out;
 }
 
+void sort_reading(std::vector<Quad>& boxes) {
+    std::stable_sort(boxes.begin(), boxes.end(), [](const Quad& a, const Quad& b) {
+        double ya = std::nearbyint(static_cast<double>(min_y(a)) / 8.0);
+        double yb = std::nearbyint(static_cast<double>(min_y(b)) / 8.0);
+        if (ya != yb) return ya < yb;
+        return min_x(a) < min_x(b);
+    });
+}
+
 } // namespace
 
 Detector::Detector(const std::string& model_path,
@@ -197,17 +298,92 @@ Detector::Detector(const std::string& model_path,
                    int long_side,
                    float thresh,
                    float min_score,
-                   float merge_gap)
+                   float merge_gap,
+                   AdaptiveConfig adaptive)
     : session_(model_path, threads),
       long_side_(long_side),
       thresh_(thresh),
       min_score_(min_score),
-      merge_gap_(merge_gap) {}
+      merge_gap_(merge_gap),
+      adaptive_(adaptive) {}
 
 std::vector<Quad> Detector::detect(ImgView img) const {
+    auto [boxes, scale] = detect_at(img, long_side_);
+    int fine_side = 0;
+    float small_h = 0.0f;
+    if (compute_adaptive_side(boxes, scale, img, fine_side, small_h)) {
+        auto [fine, fine_scale] = detect_at(img, fine_side);
+        (void)fine_scale;
+        boxes = detail::merge_scales(boxes, fine, DISPLAY_RATIO * small_h);
+        sort_reading(boxes);
+    }
+    return boxes;
+}
+
+std::vector<Quad> Detector::detect_coarse(ImgView img) const {
+    return detect_at(img, long_side_).first;
+}
+
+bool Detector::compute_adaptive_side(const std::vector<Quad>& boxes,
+                                     double scale,
+                                     ImgView img,
+                                     int& out_side,
+                                     float& out_small_h) const {
+    if (adaptive_.max_side <= 0 || boxes.size() < 8 || scale <= 0.0) return false;
+
+    std::vector<std::pair<float, float>> hs;
+    hs.reserve(boxes.size());
+    for (const auto& q : boxes) {
+        float h = quad_h(q) * static_cast<float>(scale);
+        if (h < ADAPTIVE_MIN_TEXT_H) continue;
+        float len = norm2(q[1][0] - q[0][0], q[1][1] - q[0][1]);
+        hs.emplace_back(h, len);
+    }
+    if (hs.empty()) return false;
+    std::sort(hs.begin(), hs.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    float total = 0.0f;
+    for (const auto& p : hs) total += p.second;
+    float target = std::clamp(adaptive_.quantile, 0.0f, 1.0f) * total;
+    float acc = 0.0f;
+    float h_quant = hs.back().first;
+    for (const auto& p : hs) {
+        acc += p.second;
+        if (acc >= target) {
+            h_quant = p.first;
+            break;
+        }
+    }
+    if (h_quant >= adaptive_.min_h) return false;
+
+    float small_area = 0.0f;
+    for (const auto& q : boxes) {
+        float hq = quad_h(q) * static_cast<float>(scale);
+        if (hq >= ADAPTIVE_MIN_TEXT_H && hq < adaptive_.min_h) {
+            Extent e = quad_extent(q);
+            small_area += (e.x1 - e.x0) * (e.y1 - e.y0);
+        }
+    }
+    float img_area = static_cast<float>(std::max<size_t>(1, img.w * img.h));
+    if (small_area / img_area < adaptive_.min_cover) return false;
+
+    int raw_side = static_cast<int>(static_cast<float>(long_side_) * adaptive_.target_h / h_quant);
+    int side = (std::min(raw_side, adaptive_.max_side) / 32) * 32;
+    int img_max = static_cast<int>(std::max(img.w, img.h));
+    side = std::min(side, img_max);
+    if (static_cast<float>(side) < static_cast<float>(long_side_) * ADAPTIVE_MIN_GAIN) {
+        return false;
+    }
+    out_side = side;
+    out_small_h = h_quant / static_cast<float>(scale);
+    return true;
+}
+
+std::pair<std::vector<Quad>, double> Detector::detect_at(ImgView img, int long_side) const {
     double big_h = static_cast<double>(img.h);
     double big_w = static_cast<double>(img.w);
-    double s = std::min(1.0, static_cast<double>(long_side_) / std::max(big_h, big_w));
+    double s = std::min(1.0, static_cast<double>(long_side) / std::max(big_h, big_w));
     size_t h = std::max<size_t>(32, static_cast<size_t>(std::nearbyint(big_h * s / 32.0)) * 32);
     size_t w = std::max<size_t>(32, static_cast<size_t>(std::nearbyint(big_w * s / 32.0)) * 32);
     double sx = static_cast<double>(w) / big_w;
@@ -295,13 +471,8 @@ std::vector<Quad> Detector::detect(ImgView img) const {
         boxes = merge_collinear(boxes, merge_gap_);
     }
 
-    std::stable_sort(boxes.begin(), boxes.end(), [](const Quad& a, const Quad& b) {
-        double ya = std::nearbyint(static_cast<double>(min_y(a)) / 8.0);
-        double yb = std::nearbyint(static_cast<double>(min_y(b)) / 8.0);
-        if (ya != yb) return ya < yb;
-        return min_x(a) < min_x(b);
-    });
-    return boxes;
+    sort_reading(boxes);
+    return {std::move(boxes), s};
 }
 
 Img Detector::crop(ImgView img, const Quad& q) {

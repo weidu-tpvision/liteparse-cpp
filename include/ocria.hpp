@@ -25,6 +25,10 @@ struct OcriaConfig {
     size_t max_run_pixels = 0;  // 0 = unbounded (set e.g. 4*32*1280 for low-RAM devices)
     /// Force a specific script group instead of auto-routing (-1 = auto).
     int force_script = -1;
+    /// Adaptive second detection pass for small print: max long side (0 = disabled).
+    int det_adaptive_max_side = 3200;
+    /// Retry 90/270-deg sideways pages when upright detection/reading fails.
+    bool enable_sideways_retry = true;
 };
 
 struct OcrLine {

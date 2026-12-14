@@ -16,6 +16,10 @@
 
 namespace ocria::detail {
 bool is_junk(const std::string& text, float conf);
+size_t long_lines(const std::vector<ocria::Quad>& boxes);
+bool looks_sideways(const std::vector<ocria::Quad>& boxes);
+bool mostly_tall(const std::vector<ocria::Quad>& boxes);
+ocria::Quad reading_frame(const ocria::Quad& q, bool flip, bool sideways, size_t w0);
 } // namespace ocria::detail
 
 namespace {
@@ -304,6 +308,62 @@ void test_rec_meta_and_order_quad() {
                 std::abs(ordered_v[1][0] - ordered_v[0][0]));
 }
 
+void test_merge_scales_and_sideways_helpers() {
+    auto rect = [](float x0, float y0, float x1, float y1) -> ocria::Quad {
+        return {{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}};
+    };
+
+    // 1. Blob over 3 stacked fine lines is dropped in favor of the fine lines
+    {
+        std::vector<ocria::Quad> coarse = {rect(0, 0, 200, 30)};
+        std::vector<ocria::Quad> fine = {
+            rect(0, 0, 200, 10), rect(0, 10, 200, 20), rect(0, 20, 180, 30)};
+        auto m = ocria::detail::merge_scales(coarse, fine, 30.0f);
+        EXPECT_EQ(m.size(), 3u);
+    }
+
+    // 2. Display headline broken into two pieces by fine pass is kept whole from coarse
+    {
+        std::vector<ocria::Quad> coarse = {rect(0, 0, 400, 80)};
+        std::vector<ocria::Quad> fine = {
+            rect(0, 5, 150, 75), rect(170, 5, 400, 75), rect(0, 100, 300, 112)};
+        auto m = ocria::detail::merge_scales(coarse, fine, 30.0f);
+        EXPECT_EQ(m.size(), 2u);
+        EXPECT_NEAR(m[0][1][0], 400.0f, 1e-4); // whole coarse headline
+        EXPECT_NEAR(m[1][0][1], 100.0f, 1e-4); // fine body line
+    }
+
+    // 3. Small lines under display_h are left to fine pass even when split
+    {
+        std::vector<ocria::Quad> coarse = {rect(0, 0, 400, 20)};
+        std::vector<ocria::Quad> fine = {rect(0, 2, 150, 18), rect(170, 2, 400, 18)};
+        auto m = ocria::detail::merge_scales(coarse, fine, 30.0f);
+        EXPECT_EQ(m.size(), 2u);
+    }
+
+    // 4. Missed display line is recovered from coarse, whole fine line preferred
+    {
+        std::vector<ocria::Quad> coarse = {rect(0, 0, 400, 80), rect(0, 200, 300, 240)};
+        std::vector<ocria::Quad> fine = {rect(2, 3, 398, 78)};
+        auto m = ocria::detail::merge_scales(coarse, fine, 30.0f);
+        EXPECT_EQ(m.size(), 2u);
+    }
+
+    // 5. Sideways helpers & reading_frame coordinate mapping
+    std::vector<ocria::Quad> tall_boxes;
+    for (int i = 0; i < 6; ++i) {
+        tall_boxes.push_back(rect(i * 30.0f, 10.0f, i * 30.0f + 15.0f, 110.0f));
+    }
+    EXPECT_EQ(ocria::detail::long_lines(tall_boxes), 0u);
+    EXPECT_TRUE(ocria::detail::mostly_tall(tall_boxes));
+
+    ocria::Quad q = rect(10.0f, 20.0f, 50.0f, 30.0f);
+    ocria::Quad mapped = ocria::detail::reading_frame(q, false, true, 100);
+    // x = w0 - 1 - y', y = x'
+    EXPECT_NEAR(mapped[0][0], 79.0f, 1e-4);
+    EXPECT_NEAR(mapped[0][1], 10.0f, 1e-4);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -314,6 +374,7 @@ int main(int argc, char** argv) {
     test_load_charset_json();
     test_is_junk();
     test_rec_meta_and_order_quad();
+    test_merge_scales_and_sideways_helpers();
 
     if (argc >= 3) {
         test_engine_edge_cases(argv[1], argv[2]);
