@@ -32,13 +32,24 @@ inline float min_x(const Quad& q) {
     return m;
 }
 
+} // namespace
+
+namespace detail {
+
 Quad order_quad(const Quad& q) {
     float cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) * 0.25f;
     float cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) * 0.25f;
     float e1x = q[1][0] - q[0][0], e1y = q[1][1] - q[0][1];
     float e2x = q[2][0] - q[1][0], e2y = q[2][1] - q[1][1];
-    float ux = (norm2(e1x, e1y) >= norm2(e2x, e2y)) ? e1x : e2x;
-    float uy = (norm2(e1x, e1y) >= norm2(e2x, e2y)) ? e1y : e2y;
+    float n1 = norm2(e1x, e1y);
+    float n2 = norm2(e2x, e2y);
+    // Near-square boxes (e.g. a lone "1") have no reliable long axis: prefer the edge
+    // nearer horizontal so they aren't rotated 90 deg and misread as a dash.
+    float lx = (n1 >= n2) ? e1x : e2x, ly = (n1 >= n2) ? e1y : e2y, ln = (n1 >= n2) ? n1 : n2;
+    float sx = (n1 >= n2) ? e2x : e1x, sy = (n1 >= n2) ? e2y : e1y, sn = (n1 >= n2) ? n2 : n1;
+    bool use_short = (ln < 1.5f * sn) && (std::abs(sx) > std::abs(lx));
+    float ux = use_short ? sx : lx;
+    float uy = use_short ? sy : ly;
     float n = norm2(ux, uy) + 1e-6f;
     ux /= n;
     uy /= n;
@@ -65,6 +76,10 @@ Quad order_quad(const Quad& q) {
     int bl = pick([&](int i) { return a[i] - b[i]; }, false);
     return {q[tl], q[tr], q[br], q[bl]};
 }
+
+} // namespace detail
+
+namespace {
 
 std::vector<Quad> merge_collinear(const std::vector<Quad>& boxes, float gap) {
     constexpr float MAX_TILT = 0.35f;
@@ -273,7 +288,7 @@ std::vector<Quad> Detector::detect(ImgView img) const {
             pt[0] = std::clamp(static_cast<float>(static_cast<double>(pt[0]) / sx), 0.0f, static_cast<float>(img.w));
             pt[1] = std::clamp(static_cast<float>(static_cast<double>(pt[1]) / sy), 0.0f, static_cast<float>(img.h));
         }
-        boxes.push_back(order_quad(quad));
+        boxes.push_back(detail::order_quad(quad));
     }
 
     if (merge_gap_ > 0.0f && boxes.size() >= 2) {

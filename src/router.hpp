@@ -16,6 +16,8 @@ struct RouteResult {
     bool flip = false;
     /// Width-weighted share per script group.
     std::array<double, 4> share = {0.0, 0.0, 0.0, 0.0};
+    /// Width-weighted 4-way orientation share [0°, 90°, 180°, 270°].
+    std::array<double, 4> orient_share = {1.0, 0.0, 0.0, 0.0};
 };
 
 class Router {

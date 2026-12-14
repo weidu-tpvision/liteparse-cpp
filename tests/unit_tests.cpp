@@ -1,4 +1,5 @@
 #include "ocria.hpp"
+#include "detector.hpp"
 #include "img_ops.hpp"
 #include "recognizer.hpp"
 
@@ -271,6 +272,38 @@ void test_engine_edge_cases(const std::string& model_dir, const std::string& rec
     stbi_image_free(rgb);
 }
 
+void test_rec_meta_and_order_quad() {
+    auto m_default = ocria::detail::parse_rec_meta_json("{}");
+    EXPECT_EQ(m_default.visual_rtl, false);
+    EXPECT_EQ(m_default.input_h, 32u);
+    EXPECT_NEAR(m_default.xscale, 1.0, 1e-9);
+
+    auto m_v15 = ocria::detail::parse_rec_meta_json(R"({"visual_rtl": false, "input_h": 48})");
+    EXPECT_EQ(m_v15.visual_rtl, false);
+    EXPECT_EQ(m_v15.input_h, 48u);
+    EXPECT_NEAR(m_v15.xscale, 1.0, 1e-9);
+
+    auto m_rtl = ocria::detail::parse_rec_meta_json(
+        R"({"visual_rtl": true, "input_h": 48, "xscale": 0.6667})");
+    EXPECT_EQ(m_rtl.visual_rtl, true);
+    EXPECT_EQ(m_rtl.input_h, 48u);
+    EXPECT_NEAR(m_rtl.xscale, 0.6667, 1e-6);
+
+    // Near-square box (e.g. a lone "1", 27x28) should stay horizontal, not rotate 90 deg
+    ocria::Quad near_sq = {{{10.0f, 10.0f}, {37.0f, 10.0f}, {37.0f, 38.0f}, {10.0f, 38.0f}}};
+    ocria::Quad ordered_sq = ocria::detail::order_quad(near_sq);
+    EXPECT_NEAR(ordered_sq[0][0], 10.0f, 1e-4);
+    EXPECT_NEAR(ordered_sq[0][1], 10.0f, 1e-4);
+    EXPECT_NEAR(ordered_sq[1][0], 37.0f, 1e-4);
+    EXPECT_NEAR(ordered_sq[1][1], 10.0f, 1e-4);
+
+    // Truly vertical box (20x100) stays vertical
+    ocria::Quad vert = {{{10.0f, 10.0f}, {30.0f, 10.0f}, {30.0f, 110.0f}, {10.0f, 110.0f}}};
+    ocria::Quad ordered_v = ocria::detail::order_quad(vert);
+    EXPECT_TRUE(std::abs(ordered_v[1][1] - ordered_v[0][1]) >
+                std::abs(ordered_v[1][0] - ordered_v[0][0]));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -280,6 +313,7 @@ int main(int argc, char** argv) {
     test_visual_to_logical_rtl();
     test_load_charset_json();
     test_is_junk();
+    test_rec_meta_and_order_quad();
 
     if (argc >= 3) {
         test_engine_edge_cases(argv[1], argv[2]);

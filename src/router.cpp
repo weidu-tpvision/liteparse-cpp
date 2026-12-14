@@ -67,9 +67,9 @@ RouteResult Router::route(const std::vector<Img>& crops) const {
     if (crops.empty()) return res;
 
     std::vector<std::array<float, 4>> gp;
-    std::vector<float> fp;
+    std::vector<std::array<float, 4>> op;
     gp.reserve(crops.size());
-    fp.reserve(crops.size());
+    op.reserve(crops.size());
 
     for (size_t start = 0; start < crops.size(); start += ROUTER_BATCH) {
         size_t n = std::min(ROUTER_BATCH, crops.size() - start);
@@ -83,24 +83,38 @@ RouteResult Router::route(const std::vector<Img>& crops) const {
              static_cast<int64_t>(ROUTER_W)},
             x, "group", "flip", g_out, f_out);
 
+        size_t f_dim = std::max<size_t>(2, f_out.data.size() / std::max<size_t>(1, n));
         for (size_t j = 0; j < n; ++j) {
             std::array<float, 4> p{};
             softmax_inplace(g_out.data.data() + j * 4, p.data(), 4);
             gp.push_back(p);
-            float pf[2];
-            softmax_inplace(f_out.data.data() + j * 2, pf, 2);
-            fp.push_back(pf[1]);
+            if (f_dim == 4) {
+                std::array<float, 4> po{};
+                softmax_inplace(f_out.data.data() + j * 4, po.data(), 4);
+                op.push_back(po);
+            } else {
+                float pf[2];
+                softmax_inplace(f_out.data.data() + j * f_dim, pf, 2);
+                op.push_back({pf[0], 0.0f, pf[1], 0.0f});
+            }
         }
     }
 
     double wsum = 0.0;
+    res.orient_share = {0.0, 0.0, 0.0, 0.0};
     for (size_t i = 0; i < crops.size(); ++i) {
         double wi = static_cast<double>(crops[i].w);
         wsum += wi;
-        for (int k = 0; k < 4; ++k) res.share[k] += static_cast<double>(gp[i][k]) * wi;
+        for (int k = 0; k < 4; ++k) {
+            res.share[k] += static_cast<double>(gp[i][k]) * wi;
+            res.orient_share[k] += static_cast<double>(op[i][k]) * wi;
+        }
     }
     if (wsum > 0.0) {
-        for (double& s : res.share) s /= wsum;
+        for (int k = 0; k < 4; ++k) {
+            res.share[k] /= wsum;
+            res.orient_share[k] /= wsum;
+        }
     }
 
     int dom = argmax_n(res.share.data(), 4);
@@ -109,7 +123,6 @@ RouteResult Router::route(const std::vector<Img>& crops) const {
     }
 
     res.groups.resize(crops.size(), dom);
-    double vote = 0.0;
     for (size_t i = 0; i < crops.size(); ++i) {
         int own = argmax_n(gp[i].data(), 4);
         float pmax = *std::max_element(gp[i].begin(), gp[i].end());
@@ -119,10 +132,9 @@ RouteResult Router::route(const std::vector<Img>& crops) const {
         } else {
             res.groups[i] = dom;
         }
-        vote += static_cast<double>(fp[i]) * static_cast<double>(crops[i].w);
     }
 
-    res.flip = (crops.size() >= FLIP_MIN_LINES) && (vote > FLIP_VOTE * wsum);
+    res.flip = (crops.size() >= FLIP_MIN_LINES) && (res.orient_share[2] > FLIP_VOTE);
     return res;
 }
 

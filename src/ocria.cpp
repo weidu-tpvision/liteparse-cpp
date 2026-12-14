@@ -17,6 +17,10 @@
 #include <sstream>
 #include <stdexcept>
 
+#if defined(__x86_64__) || defined(_M_X64)
+#include <cpuid.h>
+#endif
+
 namespace ocria {
 
 namespace {
@@ -45,19 +49,38 @@ float read_det_meta_thresh(const std::string& model_dir, float fallback) {
     }
 }
 
-bool read_visual_rtl(const std::string& model_dir, const char* group) {
+RecMeta read_rec_meta(const std::string& model_dir, const char* group) {
     std::ifstream ifs(model_dir + "/rec_" + group + ".meta.json");
-    if (!ifs) return false;
+    if (!ifs) return RecMeta{};
     std::ostringstream ss;
     ss << ifs.rdbuf();
-    std::string s = ss.str();
-    auto pos = s.find("\"visual_rtl\"");
-    if (pos == std::string::npos) return false;
-    pos = s.find(':', pos + 12);
-    if (pos == std::string::npos) return false;
-    ++pos;
-    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) ++pos;
-    return s.compare(pos, 4, "true") == 0;
+    return detail::parse_rec_meta_json(ss.str());
+}
+
+/// On x86_64 without AVX-512 VNNI or AVX-VNNI, ORT's U8S8 convolutions use VPMADDUBSW
+/// whose 16-bit pair sums saturate and degrade OCR accuracy. Prefer `*.u8.onnx` there.
+bool needs_u8_weights() {
+#if defined(__x86_64__) || defined(_M_X64)
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return true;
+    bool osxsave = (ecx & (1u << 27)) != 0;
+    if (!osxsave) return true;
+
+    unsigned int xcr0_lo = 0, xcr0_hi = 0;
+    __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
+    bool os_avx = (xcr0_lo & 0x6u) == 0x6u;
+    bool os_avx512 = os_avx && ((xcr0_lo & 0xE0u) == 0xE0u);
+
+    if (os_avx512 && __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
+        if ((ecx & (1u << 11)) != 0) return false; // AVX512_VNNI
+    }
+    if (os_avx && __get_cpuid_count(7, 1, &eax, &ebx, &ecx, &edx)) {
+        if ((eax & (1u << 4)) != 0) return false; // AVX_VNNI
+    }
+    return true;
+#else
+    return false;
+#endif
 }
 
 std::string trim_ws(const std::string& s) {
@@ -178,13 +201,19 @@ struct OcriaEngine::Impl {
               c.det_thresh >= 0.0f ? c.det_thresh : read_det_meta_thresh(model_dir, 0.5f),
               c.det_min_score,
               c.det_merge) {
+        const bool use_u8 = needs_u8_weights();
         for (int g = 0; g < 4; ++g) {
             if (!is_group_compiled(g)) continue;
-            std::string onnx = model_dir + "/rec_" + GROUP_NAMES[g] + ".onnx";
+            std::string u8_onnx = model_dir + "/rec_" + GROUP_NAMES[g] + ".u8.onnx";
+            std::string onnx = (use_u8 && file_exists(u8_onnx))
+                ? u8_onnx
+                : (model_dir + "/rec_" + GROUP_NAMES[g] + ".onnx");
             std::string charset = model_dir + "/rec_" + GROUP_NAMES[g] + ".charset.json";
             if (!file_exists(onnx) || !file_exists(charset)) continue;
-            bool vrtl = read_visual_rtl(model_dir, GROUP_NAMES[g]);
-            recs[g] = std::make_unique<Recognizer>(onnx, charset, c.threads, vrtl, c.max_run_pixels);
+            RecMeta meta = read_rec_meta(model_dir, GROUP_NAMES[g]);
+            recs[g] = std::make_unique<Recognizer>(
+                onnx, charset, c.threads, meta.visual_rtl, c.max_run_pixels,
+                meta.input_h, meta.xscale);
             if (default_group < 0) default_group = g;
         }
         if (default_group < 0) {

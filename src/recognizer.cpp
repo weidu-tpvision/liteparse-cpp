@@ -1,6 +1,7 @@
 #include "recognizer.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -12,9 +13,9 @@ namespace ocria {
 
 namespace {
 
-constexpr size_t REC_H = 32;
+constexpr size_t REC_DEFAULT_H = 32;
 constexpr size_t REC_MIN_W = 8;
-constexpr size_t REC_MAX_W = 1280;
+constexpr size_t REC_BASE_MAX_W = 1280;
 constexpr size_t REC_BUCKET_W = 128;
 constexpr size_t REC_BATCH = 32;
 
@@ -222,16 +223,49 @@ std::vector<std::string> load_charset_json(const std::string& path) {
     return out;
 }
 
+RecMeta parse_rec_meta_json(const std::string& s) {
+    RecMeta meta;
+    auto find_value = [&](const char* key) -> size_t {
+        std::string needle = std::string("\"") + key + "\"";
+        auto pos = s.find(needle);
+        if (pos == std::string::npos) return std::string::npos;
+        pos = s.find(':', pos + needle.size());
+        if (pos == std::string::npos) return std::string::npos;
+        ++pos;
+        while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) ++pos;
+        return pos;
+    };
+
+    if (size_t pos = find_value("visual_rtl"); pos != std::string::npos) {
+        meta.visual_rtl = (s.compare(pos, 4, "true") == 0);
+    }
+    if (size_t pos = find_value("input_h"); pos != std::string::npos) {
+        try {
+            long long v = std::stoll(s.substr(pos));
+            if (v > 0) meta.input_h = static_cast<size_t>(v);
+        } catch (...) {
+        }
+    }
+    if (size_t pos = find_value("xscale"); pos != std::string::npos) {
+        try {
+            double v = std::stod(s.substr(pos));
+            if (v > 0.0) meta.xscale = v;
+        } catch (...) {
+        }
+    }
+    return meta;
+}
+
 } // namespace detail
 
 namespace {
 
-Img prep_line(const Img& crop) {
+Img prep_line(const Img& crop, size_t input_h, double xscale, size_t min_w, size_t max_w) {
     Img g = crop.to_gray();
-    double raw_w = static_cast<double>(g.w) * static_cast<double>(REC_H) /
+    double raw_w = static_cast<double>(g.w) * static_cast<double>(input_h) * xscale /
                    static_cast<double>(std::max<size_t>(1, g.h));
-    size_t nw = std::clamp<size_t>(static_cast<size_t>(std::nearbyint(raw_w)), REC_MIN_W, REC_MAX_W);
-    return (g.h > REC_H) ? resize_area(g, nw, REC_H) : resize_linear(g, nw, REC_H);
+    size_t nw = std::clamp<size_t>(static_cast<size_t>(std::nearbyint(raw_w)), min_w, max_w);
+    return (g.h > input_h) ? resize_area(g, nw, input_h) : resize_linear(g, nw, input_h);
 }
 
 } // namespace
@@ -240,16 +274,26 @@ Recognizer::Recognizer(const std::string& model_path,
                        const std::string& charset_path,
                        int threads,
                        bool visual_rtl,
-                       size_t max_run_pixels)
+                       size_t max_run_pixels,
+                       size_t input_h,
+                       double xscale)
     : session_(model_path, threads),
       chars_(detail::load_charset_json(charset_path)),
       visual_rtl_(visual_rtl),
+      input_h_(input_h > 0 ? input_h : REC_DEFAULT_H),
+      xscale_(xscale > 0.0 ? xscale : 1.0),
       max_run_pixels_(max_run_pixels) {
-    // Probe timestep stride via one [1, 1, 32, 64] run (matches rec.rs:50-58).
-    std::vector<float> probe(REC_H * 64, 1.0f);
+    double eff_scale = std::max(
+        1.0, static_cast<double>(input_h_) * xscale_ / static_cast<double>(REC_DEFAULT_H));
+    max_w_ = std::max<size_t>(
+        REC_BASE_MAX_W,
+        static_cast<size_t>(std::ceil(static_cast<double>(REC_BASE_MAX_W) * eff_scale)));
+
+    // Probe timestep stride via one [1, 1, input_h, 64] run (matches rec.rs).
+    std::vector<float> probe(input_h_ * 64, 1.0f);
     TensorI64 ids;
     TensorF32 conf;
-    session_.run_rec({1, 1, static_cast<int64_t>(REC_H), 64}, probe, ids, conf);
+    session_.run_rec({1, 1, static_cast<int64_t>(input_h_), 64}, probe, ids, conf);
     size_t steps = ids.shape.size() >= 2 ? static_cast<size_t>(ids.shape[1]) : 16;
     stride_ = 64 / std::max<size_t>(1, steps);
 }
@@ -266,7 +310,9 @@ std::vector<std::pair<std::string, float>> Recognizer::read_subset(
     if (indices.empty()) return {};
     std::vector<Img> lines;
     lines.reserve(indices.size());
-    for (size_t idx : indices) lines.push_back(prep_line(all_crops[idx]));
+    for (size_t idx : indices) {
+        lines.push_back(prep_line(all_crops[idx], input_h_, xscale_, REC_MIN_W, max_w_));
+    }
 
     std::vector<size_t> order(lines.size());
     std::iota(order.begin(), order.end(), 0);
@@ -281,7 +327,7 @@ std::vector<std::pair<std::string, float>> Recognizer::read_subset(
         size_t w_pad = ((maxw + REC_BUCKET_W - 1) / REC_BUCKET_W) * REC_BUCKET_W;
 
         size_t chunk = (max_run_pixels_ > 0)
-            ? std::max<size_t>(1, max_run_pixels_ / (REC_H * w_pad))
+            ? std::max<size_t>(1, max_run_pixels_ / (input_h_ * w_pad))
             : (end - start);
         for (size_t sub = start; sub < end; sub += chunk) {
             size_t sub_n = std::min(chunk, end - sub);
@@ -297,11 +343,11 @@ void Recognizer::read_run(const std::vector<Img>& lines,
                           size_t w_pad,
                           std::vector<std::pair<std::string, float>>& out) const {
     constexpr float INV_127_5 = 1.0f / 127.5f;
-    std::vector<float> x(n_idx * REC_H * w_pad, 1.0f);
+    std::vector<float> x(n_idx * input_h_ * w_pad, 1.0f);
     for (size_t j = 0; j < n_idx; ++j) {
         const Img& l = lines[idx[j]];
-        for (size_t y = 0; y < REC_H; ++y) {
-            float* dst = x.data() + (j * REC_H + y) * w_pad;
+        for (size_t y = 0; y < input_h_; ++y) {
+            float* dst = x.data() + (j * input_h_ + y) * w_pad;
             const uint8_t* src = l.data.data() + y * l.w;
             for (size_t xx = 0; xx < l.w; ++xx) {
                 dst[xx] = static_cast<float>(src[xx]) * INV_127_5 - 1.0f;
@@ -311,7 +357,7 @@ void Recognizer::read_run(const std::vector<Img>& lines,
 
     TensorI64 ids;
     TensorF32 conf;
-    session_.run_rec({static_cast<int64_t>(n_idx), 1, static_cast<int64_t>(REC_H),
+    session_.run_rec({static_cast<int64_t>(n_idx), 1, static_cast<int64_t>(input_h_),
                       static_cast<int64_t>(w_pad)},
                      x, ids, conf);
     if (ids.shape.size() < 2 || conf.shape.size() < 2 || ids.shape[1] <= 0) {

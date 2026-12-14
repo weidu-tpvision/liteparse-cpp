@@ -8,6 +8,10 @@
 
 namespace ocria {
 
+namespace detail {
+Quad order_quad(const Quad& q);
+} // namespace detail
+
 class Detector {
 public:
     Detector(const std::string& model_path,
